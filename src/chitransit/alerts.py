@@ -96,6 +96,20 @@ def _services(alert: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
+def affects_station(alert: dict[str, Any], station: stations.Station) -> bool:
+    """True when the alert lists the station, or lists no station but names it in the headline
+    on a line it covers (CTA's State/Lake closure lists only the five lines)."""
+    svcs = _services(alert)
+    station_ids = {sid for kind, sid in svcs if kind == "T"}
+    if station_ids:
+        return station.map_id in station_ids
+    covered = {line.code for kind, sid in svcs if kind == "R" and (line := lines.find(sid))}
+    if not covered & set(station.lines):
+        return False
+    headline = str(alert.get("Headline") or "")
+    return re.search(rf"(?<![\w/]){re.escape(station.name)}(?![\w/])", headline) is not None
+
+
 def is_elevator(alert: dict[str, Any]) -> bool:
     return "elevator" in str(alert.get("Impact", "")).lower() or "elevator" in str(alert.get("Headline", "")).lower()
 
@@ -121,7 +135,7 @@ def alerts(
         kinds = {k for k, _ in svcs}
         if wanted_line and not any(k == "R" and sid in wanted_line.alert_ids for k, sid in svcs):
             continue
-        if wanted_station and not any(k == "T" and sid == wanted_station.map_id for k, sid in svcs):
+        if wanted_station and not affects_station(alert, wanted_station):
             continue
         if bus_route and not any(k == "B" and sid.lower() == bus_route.strip().lower() for k, sid in svcs):
             continue

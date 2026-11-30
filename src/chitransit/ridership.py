@@ -49,6 +49,12 @@ def _window(start: str | None, end: str | None, latest: date | None, default_day
     return start_d, end_d
 
 
+def _months_before(day: date, months: int) -> date:
+    """First day of the month `months` calendar months before `day`'s month."""
+    index = day.year * 12 + (day.month - 1) - months
+    return date(index // 12, index % 12 + 1, 1)
+
+
 def _daily_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     total = 0
     by_type: dict[str, list[int]] = {k: [] for k in DAYTYPES}
@@ -71,7 +77,9 @@ def station(
     where_station = f"station_id = '{found.map_id}'"
     if monthly:
         latest = _latest(L_MONTHLY, where_station, "month_beginning")
-        start_d, end_d = _window(start, end, latest, default_days=366)
+        start_d, end_d = _window(start, end, latest, default_days=1)
+        if not start:
+            start_d = _months_before(end_d, 11)
         rows = _query(
             L_MONTHLY,
             {

@@ -51,6 +51,10 @@ Not exercised live in v0.1 (no key); tested against fixtures built from the guid
 - `getdirections` returns `[{id, name}]` in v3 (v2 returned `[{dir}]`); chitransit reads both.
 - `psgld` (passenger load: FULL, HALF_EMPTY, EMPTY, N/A) is documented; whether CTA fills it is
   unverified.
+- `dyn` on predictions (guide p.47): 1 and 18 canceled, 4 drop-off only, 16 and 17 must not be
+  shown. chitransit marks `canceled` / `drop_off_only` and drops 16/17.
+- Some APIs echo request parameters in error text; chitransit replaces the key with `***` in any
+  upstream message before returning it.
 
 ## CTA Customer Alerts
 

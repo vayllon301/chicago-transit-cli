@@ -19,6 +19,11 @@ LIVE_TTL = 15.0
 STATIC_TTL = 6 * 3600.0
 MAX_IDS = 10
 
+# Bus Tracker v3 "dyn" codes (guide p.47): 1/18 canceled, 4 drop-off only, 16/17 must not be shown.
+_DYN_CANCELED = {1, 18}
+_DYN_DROP_OFF_ONLY = {4}
+_DYN_HIDDEN = {16, 17}
+
 # Errors that mean "nothing to show", not a failure.
 _EMPTY = ("no arrival times", "no service scheduled", "no data found for parameter")
 _ID = re.compile(r"^[A-Za-z0-9]{1,8}$")
@@ -57,9 +62,9 @@ def _call(fn: str, params: dict[str, Any], ttl: float) -> tuple[dict[str, Any], 
         if isinstance(err, dict):
             msg = str(err.get("msg") or "unknown error")
             subject = err.get("stpid") or err.get("rt") or err.get("vid")
-            errors.append(f"{msg} ({subject})" if subject else msg)
+            errors.append(net.redact(f"{msg} ({subject})" if subject else msg, key))
         elif err:
-            errors.append(str(err))
+            errors.append(net.redact(str(err), key))
     return body, errors
 
 
@@ -101,6 +106,9 @@ def predictions(stop_ids: list[str] | str, routes: list[str] | str | None = None
     for p in net.as_list(body.get("prd")):
         if not isinstance(p, dict):
             continue
+        dyn = to_int(p.get("dyn")) or 0
+        if dyn in _DYN_HIDDEN:
+            continue
         countdown = str(p.get("prdctdn", "")).strip()
         minutes = 0 if countdown.upper() == "DUE" else to_int(countdown)
         rows.append(
@@ -118,9 +126,14 @@ def predictions(stop_ids: list[str] | str, routes: list[str] | str | None = None
                 "delayed": _flag(p.get("dly")) or countdown.upper() == "DLY",
                 "distance_ft": to_int(p.get("dstp")),
                 **({"load": _load(p.get("psgld"))} if _load(p.get("psgld")) else {}),
+                **({"canceled": True} if dyn in _DYN_CANCELED else {}),
+                **({"drop_off_only": True} if dyn in _DYN_DROP_OFF_ONLY else {}),
             }
         )
     notes = _check(errors, bool(rows))
+    canceled = sum(1 for r in rows if r.get("canceled"))
+    if canceled:
+        notes.append(f"{canceled} prediction(s) are canceled trips; no bus will come for them.")
     rows.sort(key=lambda r: r["arrival"] or "")
     return {"stop_ids": stops, "routes": rts or None, "as_of": timeutil.iso(timeutil.now()), "predictions": rows, "notes": notes}
 

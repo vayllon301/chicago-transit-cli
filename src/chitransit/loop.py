@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from chitransit import alerts, lines, stations, timeutil, train
@@ -10,6 +9,7 @@ from chitransit.errors import ChiTransitError
 
 
 def _loop_alerts(raw: list[dict[str, Any]], downtown_ids: set[str]) -> list[dict[str, Any]]:
+    """Raw alerts that touch a downtown station, or a downtown line when they list no station."""
     served = lines.LOOP_LINES | lines.SUBWAY_LINES | {"Pexp"}
     picked = []
     for alert in raw:
@@ -21,23 +21,14 @@ def _loop_alerts(raw: list[dict[str, Any]], downtown_ids: set[str]) -> list[dict
         else:
             keep = bool(line_ids & served)
         if keep:
-            picked.append(alerts.normalize(alert))
-    picked.sort(key=lambda a: (-(a["severity"] or 0), a["start"] or ""))
+            picked.append(alert)
     return picked
 
 
-def _stations_for(alert: dict[str, Any], downtown: dict[str, stations.Station]) -> list[str]:
-    """Downtown stations an alert is about: those it lists, plus those its headline names
-    exactly (e.g. "State/Lake ... Closure" lists only lines) on a line the alert covers."""
-    ids = [st["map_id"] for st in alert["stations"] if st["map_id"] in downtown]
-    headline = alert.get("headline") or ""
-    covered = {_code(name) for name in alert["lines"]}
-    for map_id, station in downtown.items():
-        if map_id in ids or not (covered & set(station.lines)):
-            continue
-        if re.search(rf"(?<![\w/]){re.escape(station.name)}(?![\w/])", headline):
-            ids.append(map_id)
-    return ids
+def on_elevated_loop(t: dict[str, Any], loop_ids: set[str]) -> bool:
+    """A train is on the Loop when it uses the elevated ring and its next stop is a Loop station.
+    The line check matters: Blue trains stop at Clark/Lake too, in the subway below."""
+    return t.get("next_map_id") in loop_ids and _code(t.get("line")) in lines.LOOP_LINES
 
 
 def _code(name: str | None) -> str | None:
@@ -65,11 +56,13 @@ def status() -> dict[str, Any]:
     station_alerts: dict[str, list[str]] = {}
     downtown = {s.map_id: s for s in loop_stations + subway_stations}
     try:
-        raw = alerts.fetch_raw()
-        loop_alerts = _loop_alerts(raw, loop_ids | subway_ids)
-        for alert in loop_alerts:
-            for map_id in _stations_for(alert, downtown):
-                station_alerts.setdefault(map_id, []).append(alert["headline"])
+        picked = _loop_alerts(alerts.fetch_raw(), loop_ids | subway_ids)
+        for alert in picked:
+            for map_id, station in downtown.items():
+                if alerts.affects_station(alert, station):
+                    station_alerts.setdefault(map_id, []).append(str(alert.get("Headline") or ""))
+        loop_alerts = [alerts.normalize(a) for a in picked]
+        loop_alerts.sort(key=lambda a: (-(a["severity"] or 0), a["start"] or ""))
     except ChiTransitError as exc:
         loop_alerts = []
         notes.append(f"Alerts unavailable: {exc}")
@@ -85,10 +78,7 @@ def status() -> dict[str, Any]:
 
     if trains_data is not None:
         out["trains_as_of"] = trains_data["as_of"]
-        on_loop = [
-            t for t in trains_data["trains"]
-            if t["next_map_id"] in loop_ids and _code(t["line"]) in lines.LOOP_LINES
-        ]
+        on_loop = [t for t in trains_data["trains"] if on_elevated_loop(t, loop_ids)]
         in_subway = [
             t for t in trains_data["trains"]
             if t["next_map_id"] in subway_ids and _code(t["line"]) in lines.SUBWAY_LINES

@@ -76,3 +76,16 @@ def test_bus_ridership_validates_route(http):
     with pytest.raises(NotFound):
         ridership.bus_route("22' OR '1'='1")
     assert http.requests == []
+
+
+def test_monthly_ridership_defaults_to_twelve_months(http):
+    def respond(request):
+        params = dict(request.url.params)
+        if "$select" in params:
+            return [{"latest": "2026-09-01T00:00:00.000"}]
+        return []
+
+    http.add("/t2rn-p8d7.json", respond)
+    result = ridership.station("clark/lake", monthly=True)
+    assert result["from"] == "2025-10-01" and result["to"] == "2026-09-01"
+    assert ridership._months_before(ridership.date(2026, 1, 15), 11) == ridership.date(2025, 2, 1)

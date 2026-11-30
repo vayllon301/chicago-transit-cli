@@ -68,3 +68,30 @@ def test_loop_status_without_key(http, no_keys):
     assert "elevated_loop" not in result
     assert any("CTA_TRAIN_API_KEY" in n for n in result["notes"])
     assert result["alerts"]
+
+
+def test_station_filter_matches_line_only_alert_by_headline(http):
+    http.add("/alerts.aspx", load("alerts.json"))
+    state_lake = {a["id"] for a in alerts.alerts(station="State/Lake")["alerts"]}
+    assert "112148" in state_lake
+    red_lake = {a["id"] for a in alerts.alerts(station="41660")["alerts"]}
+    assert "112148" not in red_lake
+
+
+def test_blue_train_at_clark_lake_is_not_on_the_loop(http, capsys):
+    import json
+
+    from chitransit import cli
+
+    payload = load("tt_positions.json")
+    blue = next(r for r in payload["ctatt"]["route"] if r["@name"] == "blue")
+    blue["train"] = {"rn": "121", "destNm": "O'Hare", "trDr": "1", "nextStaId": "40380", "nextStpId": "30375",
+                     "nextStaNm": "Clark/Lake", "arrT": "2026-11-30T08:01:00", "isApp": "1", "isDly": "0",
+                     "lat": "41.88", "lon": "-87.63", "heading": "0"}
+    http.add("/ttpositions.aspx", payload)
+    assert cli.main(["positions", "--loop", "--json"]) == 0
+    runs = {t["run"] for t in json.loads(capsys.readouterr().out)["trains"]}
+    assert runs == {"412", "707"}
+    http.add("/alerts.aspx", load("alerts.json"))
+    http.add("/routes.aspx", load("routes.json"))
+    assert loop.status()["elevated_loop"]["trains"] == 2

@@ -34,8 +34,8 @@ def _call(endpoint: str, params: dict[str, Any], ttl: float = LIVE_TTL) -> dict[
         raise UpstreamError(SERVICE, "unexpected response shape")
     code = str(ctatt.get("errCd") or "0").strip()
     if code != "0":
-        message = _ERRORS.get(code) or str(ctatt.get("errNm") or "unknown error")
-        raise UpstreamError(SERVICE, message, code=code)
+        message = _ERRORS.get(code) or net.redact(str(ctatt.get("errNm") or "unknown error"), key)
+        raise UpstreamError(SERVICE, message, code=net.redact(code, key))
     return ctatt
 
 

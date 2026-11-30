@@ -136,6 +136,7 @@ def fmt_stations(r: dict[str, Any]) -> str:
 def fmt_bus_predictions(r: dict[str, Any]) -> str:
     rows = [[p["route"], p["direction"], p["destination"], p["stop"],
              "DUE" if p["minutes"] == 0 else (f"{p['minutes']} min" if p["minutes"] is not None else p["countdown"]),
+             "CANCELED" if p.get("canceled") else "drop-off only" if p.get("drop_off_only") else
              "DELAYED" if p["delayed"] else "", p["vehicle"]] for p in r["predictions"]]
     body = table(rows, ["Route", "Dir", "To", "Stop", "When", "", "Bus"]) if rows else "No buses predicted."
     return _join(body, _notes(r))
@@ -213,7 +214,7 @@ def cmd_positions(a: argparse.Namespace):
     result = train.positions(a.line)
     if a.loop:
         loop_ids = {s.map_id for s in stations.index().loop_elevated()}
-        result["trains"] = [t for t in result["trains"] if t["next_map_id"] in loop_ids]
+        result["trains"] = [t for t in result["trains"] if loop.on_elevated_loop(t, loop_ids)]
         result["count"] = len(result["trains"])
         result["count_by_line"] = {k: sum(1 for t in result["trains"] if t["line"] == k) for k in result["count_by_line"]}
     return result, fmt_positions

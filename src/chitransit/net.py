@@ -122,6 +122,14 @@ def download(url: str, dest: Path, *, service: str) -> dict[str, str]:
     return headers
 
 
+def redact(text: str, *secrets: str | None) -> str:
+    """Remove API keys from text that came back from a server (some APIs echo parameters)."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
 def as_list(value: Any) -> list[Any]:
     """CTA's XML-to-JSON output gives a dict for one item and a list for several."""
     if value is None:

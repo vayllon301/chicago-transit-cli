@@ -87,3 +87,16 @@ def test_record_guards(tmp_path, no_keys):
         history.record(db_path=tmp_path / "r.sqlite", interval=5)
     with pytest.raises(MissingAPIKey):
         history.record(db_path=tmp_path / "r.sqlite", interval=60)
+
+
+def test_summary_counts_only_polls_that_asked_for_the_line(tmp_path):
+    db = tmp_path / "h.sqlite"
+    conn = history.connect(db)
+    now = int(time.time()) - 600
+    history._store(conn, now, "brn", {"as_of": None, "count": 1, "trains": [_train("1", "40730")]}, None)
+    red = dict(_train("2", "41660"), line="Red")
+    history._store(conn, now + 60, "red", {"as_of": None, "count": 1, "trains": [red]}, None)
+    conn.close()
+    result = history.summary(since="1h", db_path=db)
+    assert result["lines"]["Brown"]["avg_trains_in_service"] == 1.0
+    assert result["lines"]["Red"]["avg_trains_in_service"] == 1.0

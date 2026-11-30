@@ -1,8 +1,7 @@
 """Optional static GTFS sync, used to search CTA bus stops by name or location without a key.
 
 The CTA feed is a ~50 MB zip (https://www.transitchicago.com/downloads/sch_data/google_transit.zip,
-checked 2026-11-30). `sync()` downloads it once, keeps only stops.txt and routes.txt, and
-deletes the zip.
+checked 2026-11-30). `sync()` downloads it once, keeps only stops.txt, and deletes the zip.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from chitransit.errors import NotFound
 
 GTFS_URL = "https://www.transitchicago.com/downloads/sch_data/google_transit.zip"
 SERVICE = "CTA GTFS"
-KEEP = ("stops.txt", "routes.txt")
+KEEP = ("stops.txt",)
 
 
 def gtfs_dir() -> Path:

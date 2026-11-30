@@ -115,3 +115,10 @@ def test_follow(http):
 def test_follow_rejects_non_numeric(http):
     with pytest.raises(NotFound):
         train.follow("abc")
+
+
+def test_unknown_error_text_is_redacted(http):
+    http.add("/ttarrivals.aspx", {"ctatt": {"errCd": "500", "errNm": f"Invalid parameter: key={TRAIN_KEY}"}})
+    with pytest.raises(UpstreamError) as info:
+        train.arrivals("Clark/Lake")
+    assert TRAIN_KEY not in str(info.value) and "***" in str(info.value)

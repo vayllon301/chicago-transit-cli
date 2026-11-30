@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from chitransit import bus
@@ -67,3 +69,25 @@ def test_too_many_ids(http):
 def test_missing_bus_key(http, no_keys):
     with pytest.raises(MissingAPIKey):
         bus.routes()
+
+
+def test_echoed_key_is_redacted_in_notes(http):
+    payload = load("bus_predictions.json")
+    payload["bustime-response"]["error"] = [{"stpid": "999", "msg": f"No arrival times key={BUS_KEY}"}]
+    http.add("/getpredictions", payload)
+    result = bus.predictions(["1850", "999"])
+    assert result["predictions"] and BUS_KEY not in json.dumps(result)
+
+
+def test_dynamic_actions(http):
+    payload = load("bus_predictions.json")
+    first, second = payload["bustime-response"]["prd"]
+    first["dyn"] = 1
+    second["dyn"] = 4
+    hidden = dict(second, vid="9999", dyn=16)
+    payload["bustime-response"]["prd"].append(hidden)
+    http.add("/getpredictions", payload)
+    result = bus.predictions("1850")
+    assert [p["vehicle"] for p in result["predictions"]] == ["8184", "1310"]
+    assert result["predictions"][0]["canceled"] and result["predictions"][1]["drop_off_only"]
+    assert any("canceled" in n for n in result["notes"])

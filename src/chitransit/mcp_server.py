@@ -108,7 +108,7 @@ def train_positions(
         trains = result["trains"]
         if loop_only:
             ids = {s.map_id for s in stations.index().loop_elevated()}
-            trains = [t for t in trains if t["next_map_id"] in ids]
+            trains = [t for t in trains if loop.on_elevated_loop(t, ids)]
         if near:
             lat, lon, _ = places.locate(near)
             trains = [

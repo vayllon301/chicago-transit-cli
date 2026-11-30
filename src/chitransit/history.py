@@ -155,8 +155,13 @@ def _window(since: str | None, until: str | None) -> tuple[int, int]:
     return int(start.timestamp()), int(end.timestamp())
 
 
-def _poll_times(conn: sqlite3.Connection, start: int, end: int) -> tuple[list[int], int]:
-    rows = conn.execute("SELECT ts, ok FROM polls WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, end)).fetchall()
+def _poll_times(
+    conn: sqlite3.Connection, start: int, end: int, line: lines.Line | None = None
+) -> tuple[list[int], int]:
+    """Successful poll times and the poll count, counting only polls that asked for `line`."""
+    rows = conn.execute("SELECT ts, ok, lines FROM polls WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, end)).fetchall()
+    if line is not None:
+        rows = [r for r in rows if line.positions_id in str(r["lines"]).split(",")]
     return [r["ts"] for r in rows if r["ok"]], len(rows)
 
 
@@ -190,8 +195,9 @@ def summary(since: str | None = None, until: str | None = None, line: str | None
             params.append(wanted.name)
         query += " GROUP BY line ORDER BY line"
         per_line = {}
-        n_ok = len(ok_ts)
         for r in conn.execute(query, params).fetchall():
+            line_def = lines.find(r["line"])
+            n_ok = len(_poll_times(conn, start, end, line_def)[0]) if line_def else len(ok_ts)
             counts = [
                 c["n"]
                 for c in conn.execute(
@@ -222,7 +228,7 @@ def summary(since: str | None = None, until: str | None = None, line: str | None
         "lines": per_line,
         "notes": [
             "delayed_share is the share of train observations CTA flagged isDly (not moving between track circuits).",
-            "avg_trains_in_service averages over successful polls in the window, including polls with zero trains.",
+            "avg_trains_in_service averages over successful polls that requested the line, including polls with zero trains.",
         ],
     }
 
@@ -254,7 +260,7 @@ def headways(
     found, _ = stations.index().resolve(station, line=wanted.name)
     conn = connect(db_path, create=False)
     try:
-        ok_ts, _total = _poll_times(conn, start, end)
+        ok_ts, _total = _poll_times(conn, start, end, wanted)
         interval = _typical_interval(ok_ts)
         outages = _outages(ok_ts, interval)
         rows = conn.execute(
