@@ -15,6 +15,10 @@ the live endpoint unless marked otherwise.
 | Bus daily boardings | Data Portal `jyb9-n7fm` | none | 1 h |
 | Divvy GBFS 2.3 | `https://gbfs.lyft.com/gbfs/2.3/chi/en/{station_information,station_status}.json` | none | 1 h info, 30 s status |
 
+No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chitransit refuses
+redirects on requests that carry a key, since the key would travel with them, and stops reading at
+32 MB per JSON response, 256 MB for the GTFS zip and 64 MB for its `stops.txt`.
+
 ## CTA Train Tracker
 
 Docs: <https://www.transitchicago.com/developers/ttdocs/>. Exercised live 2026-11-30 at 02:47

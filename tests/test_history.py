@@ -100,3 +100,56 @@ def test_summary_counts_only_polls_that_asked_for_the_line(tmp_path):
     result = history.summary(since="1h", db_path=db)
     assert result["lines"]["Brown"]["avg_trains_in_service"] == 1.0
     assert result["lines"]["Red"]["avg_trains_in_service"] == 1.0
+
+
+def test_queries_do_not_write_to_the_database(tmp_path):
+    import sqlite3
+
+    foreign = tmp_path / "other.sqlite"
+    conn = sqlite3.connect(foreign)
+    conn.execute("CREATE TABLE mine(x)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(NotFound, match="not a chitransit history database"):
+        history.summary(db_path=foreign)
+    conn = sqlite3.connect(foreign)
+    assert [r[0] for r in conn.execute("SELECT name FROM sqlite_master")] == ["mine"]
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    conn.close()
+
+    db = tmp_path / "h.sqlite"
+    _seed(db)
+    before = db.read_bytes()
+    history.summary(since="2h", db_path=db)
+    history.headways("Washington/Wells", "brown", since="2h", db_path=db)
+    assert db.read_bytes() == before
+
+
+def test_headways_do_not_load_every_observation(tmp_path):
+    import tracemalloc
+
+    db = tmp_path / "h.sqlite"
+    conn = history.connect(db)
+    base = int(time.time()) - 7200
+    for minute in range(100):
+        cur = conn.execute("INSERT INTO polls(ts, ok, lines, n_trains) VALUES (?, 1, 'brn', 600)", (base + 60 * minute,))
+        conn.executemany(
+            "INSERT INTO train_obs(poll_id, ts, line, run, direction, next_map_id, due, delayed)"
+            " VALUES (?, ?, 'Brown', ?, 'Kimball-bound', '40460', 0, 0)",
+            [(cur.lastrowid, base + 60 * minute, str(run)) for run in range(600)],
+        )
+    conn.commit()
+    conn.close()
+    history.headways("Washington/Wells", "brown", since="3h", db_path=db)  # warm the station index
+    tracemalloc.start()
+    history.headways("Washington/Wells", "brown", since="3h", db_path=db)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 2_000_000  # 60,000 rows held at once take about 15 MB
+
+
+@pytest.mark.parametrize("interval", [float("nan"), float("inf")])
+def test_record_rejects_non_finite_interval(tmp_path, monkeypatch, interval):
+    monkeypatch.setattr(train, "positions", lambda lines, ttl: {"as_of": "x", "count": 0, "trains": []})
+    with pytest.raises(ValueError):
+        history.record(db_path=tmp_path / "r.sqlite", interval=interval, max_polls=2)

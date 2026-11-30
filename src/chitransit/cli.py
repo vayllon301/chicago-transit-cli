@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -28,6 +29,14 @@ from chitransit import (
 from chitransit.errors import ChiTransitError
 
 # -- output helpers ---------------------------------------------------------------------------
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def _safe(text: str) -> str:
+    """Feed text ends up on a terminal: print control characters (ESC, CR, C1, bidi overrides)
+    as \\uXXXX instead of sending them. Tabs and newlines stay."""
+    return _CONTROL.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
 def _clock(value: str | None) -> str:
@@ -316,7 +325,7 @@ def cmd_record(a: argparse.Namespace):
     def on_poll(p: dict[str, Any]) -> None:
         if not a.quiet:
             status = f"{p['trains']} trains" if p["ok"] else f"failed: {p['error']}"
-            print(f"{p['ts']}  {status}", file=sys.stderr, flush=True)
+            print(_safe(f"{p['ts']}  {status}"), file=sys.stderr, flush=True)
 
     result = history.record(db_path=a.db, interval=a.interval, line_filter=a.line, max_polls=a.polls, on_poll=on_poll, stop=stop)
     return result, lambda r: f"Stopped after {r['polls']} polls ({r['ok']} ok). Database: {r['db']}"
@@ -532,13 +541,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result, formatter = func(args)
     except ChiTransitError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(_safe(f"error: {exc}"), file=sys.stderr)
         return 1
     except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(_safe(f"error: {exc}"), file=sys.stderr)
         return 2
     as_json = getattr(args, "json", False) or os.environ.get("CHITRANSIT_JSON") == "1"
-    print(fmt_json(result) if as_json else formatter(result))
+    print(_safe(fmt_json(result) if as_json else formatter(result)))
     return 0
 
 

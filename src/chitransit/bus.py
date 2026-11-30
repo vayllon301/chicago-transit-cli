@@ -43,9 +43,9 @@ def _ids(values: list[str] | str | None, what: str) -> list[str]:
             if not _ID.match(part):
                 raise NotFound(f"{what} {part!r} is not a valid id (letters and digits only).")
             if part not in out:
+                if len(out) >= MAX_IDS:
+                    raise NotFound(f"Bus Tracker accepts at most {MAX_IDS} {what}s per request.")
                 out.append(part)
-    if len(out) > MAX_IDS:
-        raise NotFound(f"Bus Tracker accepts at most {MAX_IDS} {what}s per request; got {len(out)}.")
     return out
 
 

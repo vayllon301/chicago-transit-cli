@@ -106,3 +106,16 @@ def test_headline_match_abstains_when_several_stations_fit(http):
     for station in ("40670", "40220", "O'Hare"):
         assert "999001" not in {a["id"] for a in alerts.alerts(station=station)["alerts"]}
     assert "999001" in {a["id"] for a in alerts.alerts(line="blue")["alerts"]}
+
+
+def test_html_to_text_caps_the_markup_it_scans():
+    from chitransit.alerts import MAX_MARKUP, html_to_text
+
+    text = html_to_text("a" * (MAX_MARKUP + 5000) + "<b>tail</b>", limit=10 * MAX_MARKUP)
+    assert len(text) == MAX_MARKUP and "tail" not in text
+
+
+def test_html_to_text_collapses_unicode_spaces():
+    from chitransit.alerts import html_to_text
+
+    assert html_to_text("a\u2003\u2003\u2003b<br>\u2003 c") == "a b\nc"

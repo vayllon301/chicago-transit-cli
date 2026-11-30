@@ -74,6 +74,8 @@ def station(
 ) -> dict[str, Any]:
     """Station entries (tap-ins). Defaults to the latest 30 days (or 12 months) published."""
     found, _ = stations.index().resolve(query)
+    if not re.fullmatch(r"[0-9]{5}", found.map_id):  # the id comes from a synced file and goes into SoQL
+        raise NotFound(f"Station id {found.map_id!r} is not a CTA map id. Run `chitransit sync` to refresh the station list.")
     where_station = f"station_id = '{found.map_id}'"
     if monthly:
         latest = _latest(L_MONTHLY, where_station, "month_beginning")

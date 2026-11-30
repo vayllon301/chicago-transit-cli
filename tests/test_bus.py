@@ -91,3 +91,8 @@ def test_dynamic_actions(http):
     assert [p["vehicle"] for p in result["predictions"]] == ["8184", "1310"]
     assert result["predictions"][0]["canceled"] and result["predictions"][1]["drop_off_only"]
     assert any("canceled" in n for n in result["notes"])
+
+
+def test_id_cap_is_enforced_before_reading_the_rest(http):
+    with pytest.raises(NotFound, match="at most 10"):
+        bus.predictions([str(i) for i in range(11)] + ["not valid"])

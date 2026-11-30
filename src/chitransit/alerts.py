@@ -17,6 +17,7 @@ SERVICE = "CTA Customer Alerts"
 TTL = 60.0
 
 SERVICE_TYPES = {"R": "rail line", "T": "rail station", "B": "bus route"}
+MAX_MARKUP = 20_000  # the regexes below are quadratic on hostile input; real alerts are a few thousand characters
 
 
 def _cdata(value: Any) -> str:
@@ -26,11 +27,11 @@ def _cdata(value: Any) -> str:
 
 
 def html_to_text(markup: str, limit: int = 2000) -> str:
-    text = re.sub(r"(?is)<(script|style).*?</\1>", " ", markup)
+    text = re.sub(r"(?is)<(script|style).*?</\1>", " ", markup[:MAX_MARKUP])
     text = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</h\d>", "\n", text)
     text = re.sub(r"<[^>]+>", " ", text)
     text = html.unescape(text).replace("\xa0", " ")
-    text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    text = re.sub(r"[^\S\n]+", " ", text)  # every space but newline, so the next pattern never meets a long run
     text = re.sub(r"\s*\n\s*", "\n", text).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 

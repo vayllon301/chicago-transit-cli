@@ -28,8 +28,11 @@ TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 _lock = threading.Lock()
 _client: httpx.Client | None = None
 _transport: httpx.BaseTransport | None = None
-_cache: dict[str, tuple[float, Any]] = {}
+_cache: dict[str, tuple[float, Any, int]] = {}
 _CACHE_MAX = 512
+_CACHE_MAX_BYTES = 32 * 1024 * 1024  # of response bodies; the parsed copies are several times larger
+MAX_JSON_BYTES = 32 * 1024 * 1024  # the largest feed (a full ridership history) is a few MB
+MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024  # the GTFS zip is about 51 MB
 
 
 def set_transport(transport: httpx.BaseTransport | None) -> None:
@@ -66,16 +69,23 @@ def _cache_key(url: str, params: dict[str, Any] | None) -> str:
     return url + "?" + "&".join(f"{k}={v}" for k, v in items)
 
 
-def _request(url: str, params: dict[str, Any] | None, service: str) -> httpx.Response:
+def _request(url: str, params: dict[str, Any] | None, service: str) -> bytes:
+    # A redirect is followed with the same query string, so a keyed request never follows one.
+    follow = "key" not in (params or {})
+    body = bytearray()
     try:
-        response = _get_client().get(url, params=params)
+        with _get_client().stream("GET", url, params=params, follow_redirects=follow) as response:
+            if response.status_code >= 300:
+                raise UpstreamError(service, f"HTTP {response.status_code}")
+            for chunk in response.iter_bytes(1 << 16):
+                body += chunk
+                if len(body) > MAX_JSON_BYTES:
+                    raise UpstreamError(service, "response too large")
     except httpx.TimeoutException:
         raise UpstreamError(service, "request timed out") from None
     except httpx.HTTPError as exc:
         raise UpstreamError(service, f"could not connect ({type(exc).__name__})") from None
-    if response.status_code >= 400:
-        raise UpstreamError(service, f"HTTP {response.status_code}")
-    return response
+    return bytes(body)
 
 
 def get_json(url: str, params: dict[str, Any] | None = None, *, ttl: float = 0, service: str) -> Any:
@@ -86,21 +96,26 @@ def get_json(url: str, params: dict[str, Any] | None = None, *, ttl: float = 0, 
             hit = _cache.get(key)
             if hit and hit[0] > time.monotonic():
                 return hit[1]
-    response = _request(url, params, service)
+    body = _request(url, params, service)
     try:
-        data = json.loads(response.content.decode("utf-8-sig"))
+        data = json.loads(body.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise UpstreamError(service, "response was not valid JSON") from None
     if ttl > 0:
         with _lock:
-            if len(_cache) >= _CACHE_MAX:
+            _cache.pop(key, None)
+            if _cache_full(len(body)):
                 now = time.monotonic()
-                for stale in [k for k, (exp, _) in _cache.items() if exp <= now]:
+                for stale in [k for k, entry in _cache.items() if entry[0] <= now]:
                     del _cache[stale]
-                if len(_cache) >= _CACHE_MAX:
+                if _cache_full(len(body)):
                     _cache.clear()
-            _cache[key] = (time.monotonic() + ttl, data)
+            _cache[key] = (time.monotonic() + ttl, data, len(body))
     return data
+
+
+def _cache_full(incoming: int) -> bool:
+    return len(_cache) >= _CACHE_MAX or sum(entry[2] for entry in _cache.values()) + incoming > _CACHE_MAX_BYTES
 
 
 def download(url: str, dest: Path, *, service: str) -> dict[str, str]:
@@ -111,13 +126,20 @@ def download(url: str, dest: Path, *, service: str) -> dict[str, str]:
         with _get_client().stream("GET", url, timeout=httpx.Timeout(120.0, connect=10.0)) as response:
             if response.status_code >= 400:
                 raise UpstreamError(service, f"HTTP {response.status_code}")
+            size = 0
             with tmp.open("wb") as fh:
                 for chunk in response.iter_bytes(1 << 16):
+                    size += len(chunk)
+                    if size > MAX_DOWNLOAD_BYTES:
+                        raise UpstreamError(service, "download too large")
                     fh.write(chunk)
             headers = {k: response.headers.get(k, "") for k in ("last-modified", "content-length")}
     except httpx.HTTPError as exc:
         tmp.unlink(missing_ok=True)
         raise UpstreamError(service, f"download failed ({type(exc).__name__})") from None
+    except UpstreamError:
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.replace(dest)
     return headers
 

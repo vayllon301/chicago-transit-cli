@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from chitransit import config, geo, net, stations, timeutil
-from chitransit.errors import NotFound
+from chitransit.errors import NotFound, UpstreamError
 
 GTFS_URL = "https://www.transitchicago.com/downloads/sch_data/google_transit.zip"
 SERVICE = "CTA GTFS"
 KEEP = ("stops.txt",)
+MAX_MEMBER_BYTES = 64 * 1024 * 1024  # stops.txt is about 1 MB; a bounded read stops a zip bomb
 
 
 def gtfs_dir() -> Path:
@@ -37,7 +38,11 @@ def sync() -> dict[str, Any]:
                 raise NotFound(f"The GTFS zip has no {', '.join(missing)}.")
             target.mkdir(parents=True, exist_ok=True)
             for name in KEEP:
-                (target / name).write_bytes(zf.read(names[name]))
+                with zf.open(names[name]) as member:
+                    data = member.read(MAX_MEMBER_BYTES + 1)
+                if len(data) > MAX_MEMBER_BYTES:
+                    raise UpstreamError(SERVICE, f"{name} in the GTFS zip is too large")
+                (target / name).write_bytes(data)
     finally:
         zip_path.unlink(missing_ok=True)
     meta = {

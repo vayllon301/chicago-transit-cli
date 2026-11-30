@@ -7,6 +7,7 @@ ttpositions request covers all eight lines, so polling every 60 s uses ~1,440 of
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import statistics
 import threading
@@ -56,8 +57,18 @@ CREATE INDEX IF NOT EXISTS obs_station_ts ON train_obs(next_map_id, ts);
 
 def connect(path: Path | str | None = None, create: bool = True) -> sqlite3.Connection:
     db = Path(path) if path else config.history_db_path()
-    if not create and not db.exists():
-        raise NotFound(f"No history database at {db}. Start one with `chitransit record` (needs {config.TRAIN_KEY_ENV}).")
+    if not create:
+        if not db.exists():
+            raise NotFound(f"No history database at {db}. Start one with `chitransit record` (needs {config.TRAIN_KEY_ENV}).")
+        # Queries open the file read-only: no journal switch, no schema, no writes.
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("SELECT 1 FROM polls LIMIT 1")
+        except sqlite3.DatabaseError:
+            conn.close()
+            raise NotFound(f"{db} is not a chitransit history database.") from None
+        return conn
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -101,7 +112,7 @@ def record(
     stop: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Poll train positions every `interval` seconds until stopped or max_polls is reached."""
-    if interval < MIN_INTERVAL:
+    if not math.isfinite(interval) or interval < MIN_INTERVAL:
         raise ValueError(f"Poll at most every {MIN_INTERVAL:.0f} s to stay polite to CTA.")
     if not config.train_key():
         raise MissingAPIKey(train.SERVICE, config.TRAIN_KEY_ENV, config.TRAIN_KEY_URL)
@@ -262,24 +273,24 @@ def headways(
     try:
         ok_ts, _total = _poll_times(conn, start, end, wanted)
         interval = _typical_interval(ok_ts)
+        if interval is None:
+            raise NotFound("Not enough recorded polls in that window to measure headways.")
         outages = _outages(ok_ts, interval)
-        rows = conn.execute(
+        continuity = 3 * interval
+        passages: dict[str, list[float]] = defaultdict(list)
+        prev = None
+        # Walk the cursor: a long recording holds millions of rows for one line.
+        for row in conn.execute(
             "SELECT ts, run, direction, next_map_id FROM train_obs WHERE line = ? AND ts BETWEEN ? AND ?"
             " ORDER BY run, ts",
             (wanted.name, start, end),
-        ).fetchall()
+        ):
+            if prev is not None and prev["run"] == row["run"] and row["ts"] - prev["ts"] <= continuity:
+                if prev["next_map_id"] == found.map_id and row["next_map_id"] != found.map_id:
+                    passages[prev["direction"] or "unknown"].append((prev["ts"] + row["ts"]) / 2)
+            prev = row
     finally:
         conn.close()
-    if interval is None:
-        raise NotFound("Not enough recorded polls in that window to measure headways.")
-    continuity = 3 * interval
-    passages: dict[str, list[float]] = defaultdict(list)
-    prev = None
-    for row in rows:
-        if prev is not None and prev["run"] == row["run"] and row["ts"] - prev["ts"] <= continuity:
-            if prev["next_map_id"] == found.map_id and row["next_map_id"] != found.map_id:
-                passages[prev["direction"] or "unknown"].append((prev["ts"] + row["ts"]) / 2)
-        prev = row
     result: dict[str, Any] = {}
     for direction, times in sorted(passages.items()):
         times.sort()

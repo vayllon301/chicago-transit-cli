@@ -22,7 +22,11 @@ here is public: no private notes, no keys, no personal data.
 
 - Keys travel in query strings. Never log or print request URLs, never put a URL in an error,
   keep `httpx`/`httpcore` loggers at WARNING (`net.py`). Tests assert keys never appear in errors.
-- Every network call goes through `net.get_json` / `net.download`.
+- Every network call goes through `net.get_json` / `net.download`. They cap response, cache and
+  download sizes, and a request that carries a key never follows a redirect.
+- Feed text is untrusted. The CLI prints through `cli._safe`; validate anything from a feed or a
+  synced file before it goes into SoQL, SQL or a path.
+- History queries open the database read-only (`history.connect(create=False)`); only `record` writes.
 - CTA JSON gives one-item lists as objects: wrap with `net.as_list`.
 - CTA times are Chicago local without offset: parse with `timeutil.parse_cta`, emit ISO with offset.
 - Facts about a data source go in `docs/DATA_SOURCES.md` with the date checked; mark what was

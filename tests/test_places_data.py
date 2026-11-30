@@ -89,3 +89,47 @@ def test_monthly_ridership_defaults_to_twelve_months(http):
     result = ridership.station("clark/lake", monthly=True)
     assert result["from"] == "2025-10-01" and result["to"] == "2026-09-01"
     assert ridership._months_before(ridership.date(2026, 1, 15), 11) == ridership.date(2025, 2, 1)
+
+
+def test_station_id_is_validated_before_soql(http, tmp_path):
+    import pytest
+
+    from chitransit import stations
+    from chitransit.errors import NotFound
+
+    rows, _ = stations.load_rows()
+    for row in rows:
+        if row["map_id"] == "40380":
+            row["map_id"] = "40380' OR station_id != '"
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "l_stops.json").write_text(json.dumps(rows), encoding="utf-8")
+    stations.reset_index()
+    with pytest.raises(NotFound, match="not a CTA map id"):
+        ridership.station("Clark/Lake")
+    assert http.requests == []
+
+
+def test_gtfs_sync_refuses_an_oversized_member(http, tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    import httpx
+    import pytest
+
+    from chitransit.errors import UpstreamError
+
+    def feed(stops: str) -> httpx.Response:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("stops.txt", stops)
+        return httpx.Response(200, content=buf.getvalue())
+
+    header = "stop_id,stop_name,stop_lat,stop_lon\n"
+    http.add("/google_transit.zip", feed(header + "1106,Michigan & Washington,41.8834,-87.6246\n"))
+    assert gtfs.sync()["bus_stops"] == 1
+    monkeypatch.setattr(gtfs, "MAX_MEMBER_BYTES", 10_000)
+    http.add("/google_transit.zip", feed(header + "0" * 1_000_000))
+    with pytest.raises(UpstreamError, match="too large"):
+        gtfs.sync()
+    assert gtfs.find_bus_stops(query="michigan")["count"] == 1  # the previous feed is kept
+    assert not (tmp_path / "home" / "google_transit.zip").exists()
