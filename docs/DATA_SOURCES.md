@@ -17,9 +17,9 @@ the live endpoint unless marked otherwise.
 
 ## CTA Train Tracker
 
-Docs: <https://www.transitchicago.com/developers/ttdocs/>. Live calls were not run while building
-v0.1 (no key on the build machine); the parser follows the documented JSON and is tested against
-fixtures in that shape.
+Docs: <https://www.transitchicago.com/developers/ttdocs/>. Exercised live 2026-11-30 at 02:47
+Chicago time (arrivals, positions, follow, a 3-poll recording, MCP over stdio): raw responses
+matched the documented shape and the test fixtures.
 
 - 100,000 requests per key per day; DoS protection may time out a single IP that floods it.
 - JSON values are all strings. Timestamps are Chicago local time without an offset
@@ -29,7 +29,7 @@ fixtures in that shape.
   At most 4 mapids/stpids/rts per call.
 - `ttpositions`: `rt` takes up to 8 lines, so one call covers the system. Route names are
   lowercase (`red, blue, brn, g, org, p, pink, y`). Lat/lon/heading are empty for trains that
-  have not left their terminal.
+  have not left their terminal. A line with no trains in service has no `train` key at all.
 - `ttfollow`: `runnumber`; `rt` reads "Red Line" here, unlike the other calls.
 - Flags: `isApp` approaching/due, `isSch` schedule-based (not tracked), `isFlt` schedule fault
   (the scheduled departure did not happen), `isDly` delayed (not moving between track circuits).

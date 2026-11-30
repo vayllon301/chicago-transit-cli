@@ -44,8 +44,8 @@ Refresh the bundled station list with `uv run chitransit sync` and copy the sync
 
 ## Status
 
-v0.1.0 (2026-11-30). Train and bus calls are built from the official docs and tested on fixtures;
-they have not been run against the live APIs yet (no key on the build machine). Alerts, route
-status, stations, GTFS, Divvy and ridership were exercised live.
+v0.1.0 (2026-11-30). Exercised live: Train Tracker (arrivals, positions, follow, record,
+history, MCP over stdio), alerts, route status, stations, GTFS, Divvy, ridership. Bus Tracker
+is built from the v3 guide and tested on fixtures only (no bus key yet).
 
-Next: verify Train/Bus Tracker live with real keys; Metra GTFS-RT; PyPI release.
+Next: verify Bus Tracker live; Metra GTFS-RT; PyPI release.
