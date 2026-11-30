@@ -96,18 +96,27 @@ def _services(alert: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
+def _headline_station(alert: dict[str, Any], svcs: list[tuple[str, str]]) -> str | None:
+    """The one station, on a line the alert covers, whose full name the headline contains.
+    None when no station or several match (e.g. "Western ... (O'Hare Branch)"): abstain, don't guess."""
+    covered = {line.code for kind, sid in svcs if kind == "R" and (line := lines.find(sid))}
+    headline = str(alert.get("Headline") or "")
+    found = {
+        s.map_id
+        for s in stations.index().stations
+        if covered & set(s.lines) and re.search(rf"(?<![\w/]){re.escape(s.name)}(?![\w/])", headline)
+    }
+    return found.pop() if len(found) == 1 else None
+
+
 def affects_station(alert: dict[str, Any], station: stations.Station) -> bool:
-    """True when the alert lists the station, or lists no station but names it in the headline
-    on a line it covers (CTA's State/Lake closure lists only the five lines)."""
+    """True when the alert lists the station, or lists no station but its headline names exactly
+    one station on its lines (CTA's State/Lake closure lists only the five lines)."""
     svcs = _services(alert)
     station_ids = {sid for kind, sid in svcs if kind == "T"}
     if station_ids:
         return station.map_id in station_ids
-    covered = {line.code for kind, sid in svcs if kind == "R" and (line := lines.find(sid))}
-    if not covered & set(station.lines):
-        return False
-    headline = str(alert.get("Headline") or "")
-    return re.search(rf"(?<![\w/]){re.escape(station.name)}(?![\w/])", headline) is not None
+    return _headline_station(alert, svcs) == station.map_id
 
 
 def is_elevator(alert: dict[str, Any]) -> bool:

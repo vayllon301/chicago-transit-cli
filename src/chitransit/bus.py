@@ -133,7 +133,7 @@ def predictions(stop_ids: list[str] | str, routes: list[str] | str | None = None
     notes = _check(errors, bool(rows))
     canceled = sum(1 for r in rows if r.get("canceled"))
     if canceled:
-        notes.append(f"{canceled} prediction(s) are canceled trips; no bus will come for them.")
+        notes.append(f"{canceled} prediction(s) are canceled; no bus will serve the stop for them.")
     rows.sort(key=lambda r: r["arrival"] or "")
     return {"stop_ids": stops, "routes": rts or None, "as_of": timeutil.iso(timeutil.now()), "predictions": rows, "notes": notes}
 

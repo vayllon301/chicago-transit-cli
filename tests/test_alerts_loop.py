@@ -95,3 +95,14 @@ def test_blue_train_at_clark_lake_is_not_on_the_loop(http, capsys):
     http.add("/alerts.aspx", load("alerts.json"))
     http.add("/routes.aspx", load("routes.json"))
     assert loop.status()["elevated_loop"]["trains"] == 2
+
+
+def test_headline_match_abstains_when_several_stations_fit(http):
+    payload = load("alerts.json")
+    blue = next(a for a in payload["CTAAlerts"]["Alert"] if a["AlertId"] == "118774")
+    western = dict(blue, AlertId="999001", Headline="Western Station (O’Hare Branch) Temporary Closure")
+    payload["CTAAlerts"]["Alert"].append(western)
+    http.add("/alerts.aspx", payload)
+    for station in ("40670", "40220", "O'Hare"):
+        assert "999001" not in {a["id"] for a in alerts.alerts(station=station)["alerts"]}
+    assert "999001" in {a["id"] for a in alerts.alerts(line="blue")["alerts"]}
