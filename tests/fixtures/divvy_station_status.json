@@ -1,0 +1,149 @@
+{
+ "data": {
+  "stations": [
+   {
+    "station_id": "2155141472647710942",
+    "num_bikes_available": 2,
+    "num_bikes_disabled": 0,
+    "num_docks_available": 12,
+    "num_docks_disabled": 1,
+    "is_installed": 1,
+    "is_renting": 1,
+    "is_returning": 1,
+    "last_reported": 1796023054,
+    "vehicle_types_available": [
+     {
+      "vehicle_type_id": "1",
+      "count": 0
+     },
+     {
+      "vehicle_type_id": "2",
+      "count": 2
+     },
+     {
+      "vehicle_type_id": "3",
+      "count": 2
+     }
+    ],
+    "num_ebikes_available": 2,
+    "num_scooters_available": 2,
+    "num_scooters_unavailable": 0
+   },
+   {
+    "station_id": "2259051415615903576",
+    "num_bikes_available": 0,
+    "num_bikes_disabled": 6,
+    "num_docks_available": 8,
+    "num_docks_disabled": 0,
+    "is_installed": 1,
+    "is_renting": 0,
+    "is_returning": 0,
+    "last_reported": 1796012392,
+    "vehicle_types_available": [
+     {
+      "vehicle_type_id": "1",
+      "count": 0
+     },
+     {
+      "vehicle_type_id": "2",
+      "count": 0
+     },
+     {
+      "vehicle_type_id": "3",
+      "count": 0
+     }
+    ],
+    "num_ebikes_available": 0,
+    "num_scooters_available": 0,
+    "num_scooters_unavailable": 1
+   },
+   {
+    "station_id": "2152914415572609602",
+    "num_bikes_available": 1,
+    "num_bikes_disabled": 0,
+    "num_docks_available": 14,
+    "num_docks_disabled": 0,
+    "is_installed": 1,
+    "is_renting": 1,
+    "is_returning": 1,
+    "last_reported": 1796023135,
+    "vehicle_types_available": [
+     {
+      "vehicle_type_id": "1",
+      "count": 0
+     },
+     {
+      "vehicle_type_id": "2",
+      "count": 1
+     },
+     {
+      "vehicle_type_id": "3",
+      "count": 0
+     }
+    ],
+    "num_ebikes_available": 1,
+    "num_scooters_available": 0,
+    "num_scooters_unavailable": 0
+   },
+   {
+    "station_id": "a3a46896-a135-11e9-9cda-0a87ae2ba916",
+    "num_bikes_available": 2,
+    "num_bikes_disabled": 0,
+    "num_docks_available": 36,
+    "num_docks_disabled": 1,
+    "is_installed": 1,
+    "is_renting": 1,
+    "is_returning": 1,
+    "last_reported": 1796023150,
+    "vehicle_types_available": [
+     {
+      "vehicle_type_id": "1",
+      "count": 0
+     },
+     {
+      "vehicle_type_id": "2",
+      "count": 2
+     },
+     {
+      "vehicle_type_id": "3",
+      "count": 2
+     }
+    ],
+    "num_ebikes_available": 2,
+    "num_scooters_available": 2,
+    "num_scooters_unavailable": 1
+   },
+   {
+    "station_id": "a3a4ea00-a135-11e9-9cda-0a87ae2ba916",
+    "num_bikes_available": 12,
+    "num_bikes_disabled": 0,
+    "num_docks_available": 43,
+    "num_docks_disabled": 3,
+    "is_installed": 1,
+    "is_renting": 1,
+    "is_returning": 1,
+    "last_reported": 1796023147,
+    "vehicle_types_available": [
+     {
+      "vehicle_type_id": "1",
+      "count": 0
+     },
+     {
+      "vehicle_type_id": "2",
+      "count": 12
+     },
+     {
+      "vehicle_type_id": "3",
+      "count": 1
+     }
+    ],
+    "num_ebikes_available": 12,
+    "num_scooters_available": 1,
+    "num_scooters_unavailable": 1
+   }
+  ]
+ },
+ "last_updated": 1796023173,
+ "ttl": 60,
+ "version": "2.3"
+}

@@ -1,0 +1,89 @@
+import time
+
+import pytest
+
+from chitransit import history, train
+from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
+
+
+def _train(run, next_map_id, direction="Kimball-bound", delayed=False):
+    return {
+        "line": "Brown", "run": run, "destination": "Kimball", "direction": direction,
+        "next_station": None, "next_map_id": next_map_id, "next_stop_id": None, "next_arrival": None,
+        "due": False, "delayed": delayed, "lat": 41.88, "lon": -87.63, "heading": 0,
+    }
+
+
+def _seed(db):
+    """30 polls a minute apart, with an outage between minutes 19 and 26."""
+    conn = history.connect(db)
+    base = int(time.time()) - 3600
+    plan = {
+        "401": {3: "40730", 4: "40730", 5: "40730", 6: "40460", 7: "40460"},
+        "402": {14: "40730", 15: "40730", 16: "40460"},
+        "403": {15: "40730", 16: "40730", 17: "40460"},
+        "404": {26: "40730", 27: "40730", 28: "40460"},
+    }
+    for minute in range(30):
+        if 20 <= minute <= 25:
+            continue
+        trains = [_train(run, stops[minute], delayed=(run == "402")) for run, stops in plan.items() if minute in stops]
+        history._store(conn, base + 60 * minute, "brn", {"as_of": None, "count": len(trains), "trains": trains}, None)
+    conn.close()
+    return base
+
+
+def test_headways_and_outages(tmp_path):
+    db = tmp_path / "h.sqlite"
+    base = _seed(db)
+    result = history.headways("Washington/Wells", "brown", since="2h", db_path=db)
+    assert result["typical_interval_s"] == 60
+    d = result["directions"]["Kimball-bound"]
+    assert d["trains_passed"] == 4
+    assert d["headways"] == 2 and d["skipped_over_outages"] == 1
+    assert d["median_min"] == 5.5 and d["max_min"] == 10.0 and d["bunched_under_2min"] == 1
+    assert d["longest_gaps"][0]["minutes"] == 10.0
+    assert base > 0
+
+
+def test_summary(tmp_path):
+    db = tmp_path / "h.sqlite"
+    _seed(db)
+    result = history.summary(since="2h", db_path=db)
+    assert result["polls"] == 24 and result["polls_ok"] == 24
+    assert len(result["outages"]) == 1
+    brown = result["lines"]["Brown"]
+    assert brown["distinct_runs"] == 4 and brown["max_trains_in_service"] == 2
+    assert 0 < brown["delayed_share"] < 1
+
+
+def test_missing_db(tmp_path):
+    with pytest.raises(NotFound):
+        history.summary(db_path=tmp_path / "none.sqlite")
+
+
+def test_record_one_poll(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(train, "positions", lambda lines, ttl: {"as_of": "x", "count": 1, "trains": [_train("9", "40730")]})
+    result = history.record(db_path=tmp_path / "r.sqlite", interval=60, max_polls=1, on_poll=seen.append)
+    assert result["polls"] == 1 and result["ok"] == 1 and seen[0]["trains"] == 1
+    conn = history.connect(tmp_path / "r.sqlite")
+    assert conn.execute("SELECT COUNT(*) FROM train_obs").fetchone()[0] == 1
+
+
+def test_record_stops_on_bad_key(tmp_path, monkeypatch):
+    def boom(lines, ttl):
+        raise UpstreamError("CTA Train Tracker", "rejected", code="101")
+
+    monkeypatch.setattr(train, "positions", boom)
+    with pytest.raises(UpstreamError):
+        history.record(db_path=tmp_path / "r.sqlite", interval=60, max_polls=5)
+    conn = history.connect(tmp_path / "r.sqlite")
+    assert conn.execute("SELECT ok FROM polls").fetchall()[0][0] == 0
+
+
+def test_record_guards(tmp_path, no_keys):
+    with pytest.raises(ValueError):
+        history.record(db_path=tmp_path / "r.sqlite", interval=5)
+    with pytest.raises(MissingAPIKey):
+        history.record(db_path=tmp_path / "r.sqlite", interval=60)

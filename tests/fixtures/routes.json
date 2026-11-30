@@ -1,0 +1,125 @@
+{
+ "CTARoutes": {
+  "TimeStamp": "2026-11-30T01:18:59",
+  "ErrorCode": [
+   "0",
+   "0"
+  ],
+  "ErrorMessage": [
+   null,
+   null
+  ],
+  "RouteInfo": [
+   {
+    "Route": "Red Line",
+    "RouteColorCode": "c60c30",
+    "RouteTextColor": "ffffff",
+    "ServiceId": "Red",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/redline/"
+    },
+    "RouteStatus": "Normal Service",
+    "RouteStatusColor": "404040"
+   },
+   {
+    "Route": "Blue Line",
+    "RouteColorCode": "00a1de",
+    "RouteTextColor": "FFFFFF",
+    "ServiceId": "Blue",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/blueline/"
+    },
+    "RouteStatus": "Planned Work",
+    "RouteStatusColor": "06c"
+   },
+   {
+    "Route": "Brown Line",
+    "RouteColorCode": "62361b",
+    "RouteTextColor": "ffffff",
+    "ServiceId": "Brn",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/brownline/"
+    },
+    "RouteStatus": "Special Note",
+    "RouteStatusColor": "000000"
+   },
+   {
+    "Route": "Green Line",
+    "RouteColorCode": "009b3a",
+    "RouteTextColor": "FFFFFF",
+    "ServiceId": "G",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/greenline/"
+    },
+    "RouteStatus": "Special Note",
+    "RouteStatusColor": "000000"
+   },
+   {
+    "Route": "Orange Line",
+    "RouteColorCode": "f9461c",
+    "RouteTextColor": "ffffff",
+    "ServiceId": "Org",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/orangeline/"
+    },
+    "RouteStatus": "Special Note",
+    "RouteStatusColor": "000000"
+   },
+   {
+    "Route": "Pink Line",
+    "RouteColorCode": "e27ea6",
+    "RouteTextColor": "ffffff",
+    "ServiceId": "Pink",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/pinkline/"
+    },
+    "RouteStatus": "Special Note",
+    "RouteStatusColor": "000000"
+   },
+   {
+    "Route": "Purple Line",
+    "RouteColorCode": "522398",
+    "RouteTextColor": "ffffff",
+    "ServiceId": "P",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/purpleline/"
+    },
+    "RouteStatus": "Special Note",
+    "RouteStatusColor": "000000"
+   },
+   {
+    "Route": "Yellow Line",
+    "RouteColorCode": "f9e300",
+    "RouteTextColor": "000000",
+    "ServiceId": "Y",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/yellowline/"
+    },
+    "RouteStatus": "Normal Service",
+    "RouteStatusColor": "404040"
+   },
+   {
+    "Route": "Bronzeville/Union Station",
+    "RouteColorCode": "ffffff",
+    "RouteTextColor": "565a5c",
+    "ServiceId": "1",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/bus/1/"
+    },
+    "RouteStatus": "Normal Service",
+    "RouteStatusColor": "404040"
+   },
+   {
+    "Route": "Hyde Park Express",
+    "RouteColorCode": "ffffff",
+    "RouteTextColor": "b71234",
+    "ServiceId": "2",
+    "RouteURL": {
+     "#cdata-section": "http://www.transitchicago.com/bus/2/"
+    },
+    "RouteStatus": "Planned Reroute",
+    "RouteStatusColor": "06c"
+   }
+  ]
+ }
+}

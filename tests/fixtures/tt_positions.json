@@ -1,0 +1,13 @@
+{"ctatt": {"tmst": "2026-11-30T08:00:40", "errCd": "0", "errNm": null, "route": [
+  {"@name": "brn", "train": [
+    {"rn": "412", "destSt": "30249", "destNm": "Kimball", "trDr": "1", "nextStaId": "40730", "nextStpId": "30142", "nextStaNm": "Washington/Wells", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:01:00", "isApp": "1", "isDly": "0", "flags": null, "lat": "41.8787", "lon": "-87.6338", "heading": "358"},
+    {"rn": "419", "destSt": "30249", "destNm": "Loop", "trDr": "5", "nextStaId": "40460", "nextStpId": "30091", "nextStaNm": "Merchandise Mart", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:03:00", "isApp": "0", "isDly": "1", "flags": null, "lat": "41.8968", "lon": "-87.6356", "heading": "180"}
+  ]},
+  {"@name": "org", "train": {"rn": "707", "destSt": "30182", "destNm": "Midway", "trDr": "5", "nextStaId": "40040", "nextStpId": "30007", "nextStaNm": "Quincy/Wells", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:02:00", "isApp": "0", "isDly": "0", "flags": null, "lat": "41.8826", "lon": "-87.6337", "heading": "180"}},
+  {"@name": "red", "train": [
+    {"rn": "804", "destSt": "30173", "destNm": "Howard", "trDr": "1", "nextStaId": "41660", "nextStpId": "30289", "nextStaNm": "Lake", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:01:00", "isApp": "1", "isDly": "0", "flags": null, "lat": "41.8806", "lon": "-87.6277", "heading": "0"},
+    {"rn": "808", "destSt": "30089", "destNm": "95th/Dan Ryan", "trDr": "5", "nextStaId": "40510", "nextStpId": "30099", "nextStaNm": "Garfield", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:02:00", "isApp": "0", "isDly": "0", "flags": null, "lat": "", "lon": "", "heading": ""}
+  ]},
+  {"@name": "blue"},
+  {"@name": "g"}, {"@name": "p"}, {"@name": "pink"}, {"@name": "y"}
+]}}

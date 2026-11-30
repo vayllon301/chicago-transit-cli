@@ -1,0 +1,377 @@
+{
+ "CTAAlerts": {
+  "TimeStamp": "2026-11-30T01:19:00",
+  "ErrorCode": "0",
+  "ErrorMessage": null,
+  "Alert": [
+   {
+    "AlertId": "93306",
+    "Headline": "Temporary Bus Stop Change",
+    "ShortDescription": "The SB #22 and #24 bus stop mid-block on Clark between Madison and Monroe will be temporarily discontinued. Use Clark/Randolph or Clark/Adams for SB buses.",
+    "FullDescription": {
+     "#cdata-section": "<p><strong>How does this affect my trip?</strong><br />\r\nThe<strong> southbound</strong> bus stop located mid-block on Clark between Madison and Monroe will be temporarily discontinued.<br />\r\n<br />\r\nFor <strong>#22 Clark</strong> and <strong>#24 Wentworth</strong> service, use either of the bus stops at Clark/Randolph or&nbsp;Clark/Adams.<br />\r\n<br />\r\n<strong>Why is service being changed?</strong><br />\r\nThe bus stop is temporarily discontinued due to construction.&nbsp;</p>\r\n\r\n<h3 style=\"color:#aaa;font-style:italic;\">MAP</h3>\r\n\r\n<p><img alt=\"Map shows the bus stop on the west side of Cla"
+    },
+    "SeverityScore": "9",
+    "SeverityColor": "06c",
+    "SeverityCSS": "planned",
+    "Impact": "Bus Stop Relocation",
+    "EventStart": "2022-07-11T09:00:00",
+    "EventEnd": null,
+    "TBD": "1",
+    "MajorAlert": "0",
+    "AlertURL": {
+     "#cdata-section": "http://www.transitchicago.com/travel_information/alert_detail.aspx?AlertId=93306"
+    },
+    "ImpactedService": {
+     "Service": [
+      {
+       "ServiceType": "B",
+       "ServiceTypeDescription": "Bus Route",
+       "ServiceName": "Clark",
+       "ServiceId": "22",
+       "ServiceBackColor": "565a5c",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/bus/22/"
+       }
+      },
+      {
+       "ServiceType": "B",
+       "ServiceTypeDescription": "Bus Route",
+       "ServiceName": "Wentworth",
+       "ServiceId": "24",
+       "ServiceBackColor": "565a5c",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/bus/24/"
+       }
+      }
+     ]
+    },
+    "ttim": "0",
+    "GUID": "664b81c1-197b-450b-a00c-090483b90bb9"
+   },
+   {
+    "AlertId": "112148",
+    "Headline": "State/Lake Elevated Station Temporary Closure",
+    "ShortDescription": "Effective, now, the State/Lake Loop Elevated station is closed for reconstruction into 2029. Please use adjacent stations at Clark/Lake or Washington/Wabash.",
+    "FullDescription": {
+     "#cdata-section": "<p><strong>How does this affect my trip?</strong><br />\r\nEffective, Monday, January 5, 2026, the State/Lake Loop Elevated&nbsp;station will temporarily close.<br />\r\n<br />\r\nPlease use the accessible Clark/Lake or Washington/Wabash&nbsp;stations, located within a few blocks of the State/Lake station. To&nbsp;transfer between the Red Line at Lake station and the Loop &lsquo;L&rsquo; lines,&nbsp;use Washington/Wabash.<br />\r\n<br />\r\n<strong>Why is service being changed?</strong><br />\r\nThe new State/Lake elevated station is scheduled to open in 2029. It&nbsp;will replace one of the oldest statio"
+    },
+    "SeverityScore": "12",
+    "SeverityColor": "000000",
+    "SeverityCSS": "special-note",
+    "Impact": "Special Note",
+    "EventStart": "2026-01-05",
+    "EventEnd": null,
+    "TBD": "1",
+    "MajorAlert": "0",
+    "AlertURL": {
+     "#cdata-section": "http://www.transitchicago.com/travel_information/alert_detail.aspx?AlertId=112148"
+    },
+    "ImpactedService": {
+     "Service": [
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Purple Line",
+       "ServiceId": "P",
+       "ServiceBackColor": "522398",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/purpleline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Pink Line",
+       "ServiceId": "Pink",
+       "ServiceBackColor": "e27ea6",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/pinkline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Green Line",
+       "ServiceId": "G",
+       "ServiceBackColor": "009b3a",
+       "ServiceTextColor": "FFFFFF",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/greenline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Brown Line",
+       "ServiceId": "Brn",
+       "ServiceBackColor": "62361b",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/brownline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Orange Line",
+       "ServiceId": "Org",
+       "ServiceBackColor": "f9461c",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/orangeline/"
+       }
+      }
+     ]
+    },
+    "ttim": "1",
+    "GUID": "98b85267-5863-4fd8-ab33-caa4f77edc38"
+   },
+   {
+    "AlertId": "118659",
+    "Headline": "New, Modern Clark/Lake Station Thompson Center Entrance Opens",
+    "ShortDescription": "4am, Mon, Nov 23 - NEW station entrance to Clark/Lake opens. Old entrance south side of Lake St under 'L' tracks, mid-block btw Clark and LaSalle, will close.",
+    "FullDescription": {
+     "#cdata-section": "<p><strong>Effective 4am, Mon, Nov 23</strong></p>\r\n\r\n<p>The <strong>NEW</strong>, modernized and fully accessible entrance to Clark/Lake will open to riders Monday morning. The new entrance is part of the historic redevelopment of the Thompson Center.</p>\r\n\r\n<p>The new Thompson Center entrance is located on the southwest corner of Clark and Lake streets (194 N Clark); the old entrance on the south side of Lake Street under the elevated tracks, mid-block between Clark and LaSalle streets, will close as construction work continues.</p>\r\n\r\n<p>The new Clark/Lake station entrance includes these fe"
+    },
+    "SeverityScore": "12",
+    "SeverityColor": "000000",
+    "SeverityCSS": "special-note",
+    "Impact": "Special Note",
+    "EventStart": "2026-11-23T04:00:00",
+    "EventEnd": null,
+    "TBD": "1",
+    "MajorAlert": "0",
+    "AlertURL": {
+     "#cdata-section": "http://www.transitchicago.com/travel_information/alert_detail.aspx?AlertId=118659"
+    },
+    "ImpactedService": {
+     "Service": [
+      {
+       "ServiceType": "T",
+       "ServiceTypeDescription": "Train Station",
+       "ServiceName": "Clark/Lake",
+       "ServiceId": "40380",
+       "ServiceBackColor": "522398",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/travel_information/station.aspx?StopId=43"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Purple Line",
+       "ServiceId": "P",
+       "ServiceBackColor": "522398",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/purpleline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Blue Line",
+       "ServiceId": "Blue",
+       "ServiceBackColor": "00a1de",
+       "ServiceTextColor": "FFFFFF",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/blueline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Pink Line",
+       "ServiceId": "Pink",
+       "ServiceBackColor": "e27ea6",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/pinkline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Green Line",
+       "ServiceId": "G",
+       "ServiceBackColor": "009b3a",
+       "ServiceTextColor": "FFFFFF",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/greenline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Brown Line",
+       "ServiceId": "Brn",
+       "ServiceBackColor": "62361b",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/brownline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Orange Line",
+       "ServiceId": "Org",
+       "ServiceBackColor": "f9461c",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/orangeline/"
+       }
+      }
+     ]
+    },
+    "ttim": "0",
+    "GUID": "1eb3c29f-f817-4fb4-9604-79ec89806885"
+   },
+   {
+    "AlertId": "118678",
+    "Headline": "Elevator at Washington/Wabash Temporarily Out-of-Service",
+    "ShortDescription": "The Brown Line and Harlem-bound Green Line platform elevator at Washington/Wabash is temporarily out-of-service.",
+    "FullDescription": {
+     "#cdata-section": "<p>The Brown Line and Harlem-bound Green Line platform elevator at Washington/Wabash is temporarily out-of-service.</p>\r\n\r\n<p>Our crews are working to assess the repair time for this elevator&mdash;this alert will be updated with additional information if/when we can estimate its return to service.</p>\r\n\r\n<p>Crews are working to return this elevator to service as quickly as possible.</p>\r\n\r\n<p><a href=\"http://www.transitchicago.com/elevatorescalatorupgrades/\">Learn more about the work we do to maintain, repair and upgrade elevators.</a></p>\r\n"
+    },
+    "SeverityScore": "5",
+    "SeverityColor": "000000",
+    "SeverityCSS": "special-note",
+    "Impact": "Elevator Status",
+    "EventStart": "2026-11-19T17:53:00",
+    "EventEnd": null,
+    "TBD": "1",
+    "MajorAlert": "0",
+    "AlertURL": {
+     "#cdata-section": "http://www.transitchicago.com/travel_information/alert_detail.aspx?AlertId=118678"
+    },
+    "ImpactedService": {
+     "Service": [
+      {
+       "ServiceType": "T",
+       "ServiceTypeDescription": "Train Station",
+       "ServiceName": "Washington/Wabash",
+       "ServiceId": "41700",
+       "ServiceBackColor": "522398",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/travel_information/station.aspx?StopId=96"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Green Line",
+       "ServiceId": "G",
+       "ServiceBackColor": "009b3a",
+       "ServiceTextColor": "FFFFFF",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/greenline/"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Brown Line",
+       "ServiceId": "Brn",
+       "ServiceBackColor": "62361b",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/brownline/"
+       }
+      }
+     ]
+    },
+    "ttim": "0",
+    "GUID": "ab003d66-acc9-4bca-b501-6b50b31017d0"
+   },
+   {
+    "AlertId": "118774",
+    "Headline": "Delays Between Harlem (O’Hare branch) and Jefferson Park",
+    "ShortDescription": "Blue Line trains in both directions will operate on the same track between JHarlem (O’Hare branch) and Jefferson Park, resulting in minor delays.",
+    "FullDescription": {
+     "#cdata-section": "<p><strong>How does this affect my trip?</strong><br />\r\nBlue Line trains in both directions will operate on the same track between Harlem (O&rsquo;Hare branch) and Jefferson Park, resulting in minor delays.</p>\r\n\r\n<p>Allow extra travel time.</p>\r\n\r\n<p><strong>Why is service being changed?</strong><br />\r\nWe are performing track maintenance to ensure that trains continue to operate safely along the Blue Line.&nbsp;</p>\r\n"
+    },
+    "SeverityScore": "25",
+    "SeverityColor": "06c",
+    "SeverityCSS": "planned",
+    "Impact": "Planned Work",
+    "EventStart": "2026-11-29T22:00:00",
+    "EventEnd": "2026-11-30T04:00:00",
+    "TBD": "0",
+    "MajorAlert": "0",
+    "AlertURL": {
+     "#cdata-section": "http://www.transitchicago.com/travel_information/alert_detail.aspx?AlertId=118774"
+    },
+    "ImpactedService": {
+     "Service": {
+      "ServiceType": "R",
+      "ServiceTypeDescription": "Train Route",
+      "ServiceName": "Blue Line",
+      "ServiceId": "Blue",
+      "ServiceBackColor": "00a1de",
+      "ServiceTextColor": "FFFFFF",
+      "ServiceURL": {
+       "#cdata-section": "http://www.transitchicago.com/blueline/"
+      }
+     }
+    },
+    "ttim": "1",
+    "GUID": "cb7ea294-b513-42fa-a266-e7037d31f8d9"
+   },
+   {
+    "AlertId": "118796",
+    "Headline": "Elevator at Berwyn Temporarily Out-of-Service",
+    "ShortDescription": "The elevator at Berwyn (Red Line) is temporarily out-of-service.",
+    "FullDescription": {
+     "#cdata-section": "<p>The elevator at Berwyn (Red Line) is temporarily out-of-service.</p>\r\n\r\n<p>Our crews are working to assess the repair time for this elevator&mdash;this alert will be updated with additional information if/when we can estimate its return to service.</p>\r\n\r\n<p>Crews are working to return this elevator to service as quickly as possible.</p>\r\n\r\n<p><a href=\"http://www.transitchicago.com/elevatorescalatorupgrades/\">Learn more about the work we do to maintain, repair and upgrade elevators.</a></p>\r\n"
+    },
+    "SeverityScore": "5",
+    "SeverityColor": "000000",
+    "SeverityCSS": "special-note",
+    "Impact": "Elevator Status",
+    "EventStart": "2026-11-26T12:44:00",
+    "EventEnd": null,
+    "TBD": "1",
+    "MajorAlert": "0",
+    "AlertURL": {
+     "#cdata-section": "http://www.transitchicago.com/travel_information/alert_detail.aspx?AlertId=118796"
+    },
+    "ImpactedService": {
+     "Service": [
+      {
+       "ServiceType": "T",
+       "ServiceTypeDescription": "Train Station",
+       "ServiceName": "Berwyn",
+       "ServiceId": "40340",
+       "ServiceBackColor": "c60c30",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/travel_information/station.aspx?StopId=27"
+       }
+      },
+      {
+       "ServiceType": "R",
+       "ServiceTypeDescription": "Train Route",
+       "ServiceName": "Red Line",
+       "ServiceId": "Red",
+       "ServiceBackColor": "c60c30",
+       "ServiceTextColor": "ffffff",
+       "ServiceURL": {
+        "#cdata-section": "http://www.transitchicago.com/redline/"
+       }
+      }
+     ]
+    },
+    "ttim": "0",
+    "GUID": "e6d972f0-7e85-446f-84a3-8f180fa9c409"
+   }
+  ]
+ }
+}

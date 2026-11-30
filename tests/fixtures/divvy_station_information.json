@@ -1,0 +1,74 @@
+{
+ "data": {
+  "stations": [
+   {
+    "station_id": "2155141472647710942",
+    "name": "Dearborn St & Washington St",
+    "short_name": "CHI02176",
+    "lon": -87.6293,
+    "lat": 41.88299,
+    "capacity": 18,
+    "rental_uris": {
+     "android": "https://chi.lft.to/lastmile_qr_scan",
+     "ios": "https://chi.lft.to/lastmile_qr_scan"
+    },
+    "is_charging": false
+   },
+   {
+    "station_id": "a3a46896-a135-11e9-9cda-0a87ae2ba916",
+    "name": "Wells St & Randolph St",
+    "short_name": "CHI00266",
+    "lon": -87.633963,
+    "lat": 41.884295,
+    "capacity": 42,
+    "rental_uris": {
+     "android": "https://chi.lft.to/lastmile_qr_scan",
+     "ios": "https://chi.lft.to/lastmile_qr_scan"
+    },
+    "is_charging": false
+   },
+   {
+    "station_id": "2152914415572609602",
+    "name": "Clark St & Madison St",
+    "short_name": "CHI02173",
+    "lon": -87.63098,
+    "lat": 41.88218,
+    "capacity": 15,
+    "rental_uris": {
+     "android": "https://chi.lft.to/lastmile_qr_scan",
+     "ios": "https://chi.lft.to/lastmile_qr_scan"
+    },
+    "is_charging": false
+   },
+   {
+    "station_id": "a3a4ea00-a135-11e9-9cda-0a87ae2ba916",
+    "name": "Daley Center Plaza",
+    "short_name": "CHI00253",
+    "lon": -87.629634,
+    "lat": 41.884241,
+    "capacity": 60,
+    "rental_uris": {
+     "android": "https://chi.lft.to/lastmile_qr_scan",
+     "ios": "https://chi.lft.to/lastmile_qr_scan"
+    },
+    "is_charging": false
+   },
+   {
+    "station_id": "2259051415615903576",
+    "name": "Damen Ave & Rogers St",
+    "short_name": "CHI02412",
+    "lon": -87.67992,
+    "lat": 42.01378,
+    "capacity": 15,
+    "rental_uris": {
+     "android": "https://chi.lft.to/lastmile_qr_scan",
+     "ios": "https://chi.lft.to/lastmile_qr_scan"
+    },
+    "is_charging": false
+   }
+  ]
+ },
+ "last_updated": 1796023113,
+ "ttl": 60,
+ "version": "2.3"
+}

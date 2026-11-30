@@ -1,0 +1,3 @@
+{"bustime-response": {"vehicle": [
+  {"vid": "8184", "tmstmp": "20261130 08:00:01", "lat": "41.88563", "lon": "-87.63118", "hdg": "358", "pid": 1689, "rt": "22", "des": "Howard", "pdist": 3481, "dly": false, "spd": 12, "tatripid": "12", "tablockid": "22-05", "origtatripno": "ME_403", "zone": "", "mode": 1, "psgld": "N/A", "stst": 47520, "stsd": "2026-11-30"}
+]}}

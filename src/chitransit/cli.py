@@ -1,0 +1,545 @@
+"""Command line interface. Every command prints a table for people or JSON with --json."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import threading
+from typing import Any, Callable
+
+from chitransit import (
+    __version__,
+    alerts,
+    bus,
+    config,
+    divvy,
+    gtfs,
+    history,
+    lines,
+    loop,
+    places,
+    ridership,
+    stations,
+    train,
+)
+from chitransit.errors import ChiTransitError
+
+# -- output helpers ---------------------------------------------------------------------------
+
+
+def _clock(value: str | None) -> str:
+    return value[11:16] if value and len(value) >= 16 else (value or "")
+
+
+def table(rows: list[list[Any]], headers: list[str]) -> str:
+    cells = [[("" if c is None else str(c)) for c in row] for row in rows]
+    widths = [len(h) for h in headers]
+    for row in cells:
+        for i, c in enumerate(row):
+            widths[i] = max(widths[i], len(c))
+    def fmt(row: list[str]) -> str:
+        return "  ".join(c.ljust(widths[i]) for i, c in enumerate(row)).rstrip()
+    out = [fmt(headers), fmt(["-" * w for w in widths])]
+    out.extend(fmt(r) for r in cells)
+    return "\n".join(out)
+
+
+def _notes(result: dict[str, Any]) -> str:
+    notes = result.get("notes") or []
+    return "\n".join(f"note: {n}" for n in notes)
+
+
+def _join(*parts: str) -> str:
+    return "\n".join(p for p in parts if p)
+
+
+def fmt_arrivals(r: dict[str, Any]) -> str:
+    st = r["station"]
+    head = f"{st['name']} ({', '.join(st['lines'])}), as of {_clock(r['as_of'])}"
+    rows = [[a["line"], a["destination"], a["platform"], a["status"], _clock(a["arrival"]), a["run"]] for a in r["arrivals"]]
+    body = table(rows, ["Line", "To", "Platform", "When", "Time", "Run"]) if rows else "No trains predicted."
+    return _join(head, body, _notes(r))
+
+
+def fmt_positions(r: dict[str, Any]) -> str:
+    rows = [
+        [t["line"], t["run"], t["destination"], t["next_station"], "due" if t["due"] else "",
+         "DELAYED" if t["delayed"] else "", t.get("track", "")]
+        for t in sorted(r["trains"], key=lambda t: (t["line"] or "", t["next_station"] or ""))
+    ]
+    counts = ", ".join(f"{k} {v}" for k, v in r["count_by_line"].items())
+    return _join(f"{r['count']} trains as of {_clock(r['as_of'])}: {counts}",
+                 table(rows, ["Line", "Run", "To", "Next stop", "", "", "Track"]), _notes(r))
+
+
+def fmt_follow(r: dict[str, Any]) -> str:
+    head = f"Run {r['run']}: {r['line']} Line to {r['destination']}"
+    rows = [[u["station"], u["status"], _clock(u["arrival"])] for u in r["upcoming"]]
+    return _join(head, table(rows, ["Station", "When", "Time"]) if rows else "No upcoming stops.")
+
+
+def fmt_loop(r: dict[str, Any]) -> str:
+    parts = []
+    if r.get("line_status"):
+        parts.append("Line status: " + ", ".join(f"{k}: {v}" for k, v in r["line_status"].items()))
+    el = r.get("elevated_loop")
+    if el:
+        rows = [[name, v["trains"], v["inner_loop"], v["outer_loop"], v["delayed"]] for name, v in sorted(el["by_line"].items())]
+        parts.append(f"Elevated Loop: {el['trains']} trains (as of {_clock(r.get('trains_as_of'))})")
+        if rows:
+            parts.append(table(rows, ["Line", "Trains", "Inner (cw)", "Outer (ccw)", "Delayed"]))
+        sub = r["downtown_subway"]
+        parts.append(
+            f"Downtown subway: {sub['trains']} trains ("
+            + ", ".join(f"{k} {v['trains']}" for k, v in sorted(sub["by_line"].items())) + ")"
+        )
+    flagged = [s for s in r["stations"] if s.get("alerts")]
+    for s in flagged:
+        parts.append(f"! {s['name']}: " + " | ".join(s["alerts"]))
+    if r["alerts"]:
+        parts.append(f"{len(r['alerts'])} alerts on downtown lines:")
+        parts.extend(f"  [{a['severity']}] {a['headline']} ({', '.join(a['lines'])})" for a in r["alerts"][:12])
+    parts.append(_notes(r))
+    return _join(*parts)
+
+
+def fmt_alerts(r: dict[str, Any]) -> str:
+    if not r["alerts"]:
+        return "No alerts match."
+    out = []
+    for a in r["alerts"]:
+        scope = ", ".join(a["lines"] + [s["name"] for s in a["stations"]] + [f"bus {b}" for b in a["bus_routes"]])
+        when = f"{(a['start'] or '')[:16]} → {(a['end'] or 'open-ended')[:16]}"
+        out.append(f"[{a['severity']}] {a['headline']} — {a['impact']} ({scope}) {when}")
+        if a.get("summary"):
+            out.append(f"    {a['summary']}")
+        if a.get("details"):
+            out.append("    " + a["details"].replace("\n", "\n    "))
+    return "\n".join(out)
+
+
+def fmt_status(r: dict[str, Any]) -> str:
+    return table([[x["route"], x["name"], x["status"]] for x in r["routes"]], ["Route", "Name", "Status"])
+
+
+def fmt_stations(r: dict[str, Any]) -> str:
+    rows = []
+    for s in r["stations"]:
+        extra = f"{s['distance_m']} m" if "distance_m" in s else (f"{s['score']:.2f}" if "score" in s else "")
+        rows.append([s["map_id"], s.get("descriptive_name") or s["name"], "yes" if s.get("accessible") else "no", extra])
+    return table(rows, ["Map id", "Station", "Accessible", ""]) if rows else "No stations match."
+
+
+def fmt_bus_predictions(r: dict[str, Any]) -> str:
+    rows = [[p["route"], p["direction"], p["destination"], p["stop"],
+             "DUE" if p["minutes"] == 0 else (f"{p['minutes']} min" if p["minutes"] is not None else p["countdown"]),
+             "DELAYED" if p["delayed"] else "", p["vehicle"]] for p in r["predictions"]]
+    body = table(rows, ["Route", "Dir", "To", "Stop", "When", "", "Bus"]) if rows else "No buses predicted."
+    return _join(body, _notes(r))
+
+
+def fmt_bus_vehicles(r: dict[str, Any]) -> str:
+    rows = [[v["route"], v["vehicle"], v["destination"], f"{v['lat']:.5f},{v['lon']:.5f}" if v["lat"] is not None else "",
+             v["heading"], _clock(v["updated"]), "DELAYED" if v["delayed"] else ""] for v in r["vehicles"]]
+    return _join(table(rows, ["Route", "Bus", "To", "Position", "Hdg", "Updated", ""]), _notes(r))
+
+
+def fmt_divvy(rows: list[dict[str, Any]]) -> str:
+    return table([[d["name"], d["distance_m"], d["classic_bikes"], d["ebikes"], d["scooters"], d["docks"]] for d in rows],
+                 ["Divvy station", "m", "Bikes", "E-bikes", "Scooters", "Docks"]) if rows else "No Divvy stations in range."
+
+
+def fmt_nearby(r: dict[str, Any]) -> str:
+    parts = [table([[s["name"], ", ".join(s["lines"]), s["distance_m"]] for s in r["l_stations"]], ["'L' station", "Lines", "m"])
+             if r["l_stations"] else ""]
+    if "divvy" in r:
+        parts.append(fmt_divvy(r["divvy"]))
+    if r.get("bus_stops"):
+        parts.append(table([[b["stop_id"], b["name"], b.get("distance_m", "")] for b in r["bus_stops"]], ["Bus stop", "Name", "m"]))
+    parts.append(_notes(r))
+    return _join(*parts)
+
+
+def fmt_ridership(r: dict[str, Any]) -> str:
+    who = r["station"]["name"] if "station" in r else f"Bus route {r['route']}"
+    if "months" in r:
+        rows = [[m["month"], m["total_rides"], m["avg_weekday"], m["avg_saturday"], m["avg_sunday_holiday"]] for m in r["months"]]
+        return _join(f"{who}, {r['from']} to {r['to']}",
+                     table(rows, ["Month", "Total", "Avg weekday", "Avg Sat", "Avg Sun/hol"]), _notes(r))
+    head = (f"{who}, {r['from']} to {r['to']}: {r['total_rides']:,} rides over {r['days']} days; "
+            f"avg weekday {r['avg_weekday']}, Sat {r['avg_saturday']}, Sun/holiday {r['avg_sunday_holiday']}")
+    rows = r.get("rows")
+    return _join(head, table([[x["date"], x["daytype"], x["rides"]] for x in rows], ["Date", "Day", "Rides"]) if rows else "", _notes(r))
+
+
+def fmt_json(r: Any) -> str:
+    return json.dumps(r, indent=2, ensure_ascii=False)
+
+
+# -- commands ---------------------------------------------------------------------------------
+
+
+def cmd_stations(a: argparse.Namespace) -> tuple[dict[str, Any], Callable[[Any], str]]:
+    idx = stations.index()
+    if a.near:
+        lat, lon, _ = places.locate(a.near)
+        found = [{**s.to_dict(with_stops=False), "distance_m": round(d)} for s, d in idx.nearest(lat, lon, limit=a.limit)]
+    elif a.loop:
+        found = [s.to_dict(with_stops=False) for s in sorted(idx.loop_elevated(), key=lambda s: s.name)]
+    elif a.query:
+        found = [{**s.to_dict(with_stops=a.platforms), "score": score} for s, score in idx.search(a.query, line=a.line, limit=a.limit)]
+    else:
+        pool = idx.stations
+        if a.line:
+            code = lines.get(a.line).code
+            pool = [s for s in pool if code in s.lines]
+        found = [s.to_dict(with_stops=False) for s in sorted(pool, key=lambda s: s.name)]
+    return {"source": idx.source, "count": len(found), "stations": found}, fmt_stations
+
+
+def cmd_station(a: argparse.Namespace) -> tuple[dict[str, Any], Callable[[Any], str]]:
+    station, _ = stations.index().resolve(a.station, line=a.line)
+    return station.to_dict(), fmt_json
+
+
+def cmd_arrivals(a: argparse.Namespace):
+    return train.arrivals(a.station, line=a.line, max_results=a.max), fmt_arrivals
+
+
+def cmd_positions(a: argparse.Namespace):
+    result = train.positions(a.line)
+    if a.loop:
+        loop_ids = {s.map_id for s in stations.index().loop_elevated()}
+        result["trains"] = [t for t in result["trains"] if t["next_map_id"] in loop_ids]
+        result["count"] = len(result["trains"])
+        result["count_by_line"] = {k: sum(1 for t in result["trains"] if t["line"] == k) for k in result["count_by_line"]}
+    return result, fmt_positions
+
+
+def cmd_follow(a: argparse.Namespace):
+    return train.follow(a.run), fmt_follow
+
+
+def cmd_loop(a: argparse.Namespace):
+    return loop.status(), fmt_loop
+
+
+def cmd_status(a: argparse.Namespace):
+    return alerts.route_status(rail_only=not a.all), fmt_status
+
+
+def cmd_alerts(a: argparse.Namespace):
+    return (
+        alerts.alerts(
+            line=a.line, station=a.station, bus_route=a.bus_route, include_bus=a.bus,
+            accessibility=a.elevators, active_only=not a.upcoming, detail=a.details,
+        ),
+        fmt_alerts,
+    )
+
+
+def cmd_bus_arrivals(a: argparse.Namespace):
+    return bus.predictions(a.stops, routes=a.route, top=a.top), fmt_bus_predictions
+
+
+def cmd_bus_vehicles(a: argparse.Namespace):
+    return bus.vehicles(routes=a.routes or None, vehicle_ids=a.vehicle), fmt_bus_vehicles
+
+
+def cmd_bus_routes(a: argparse.Namespace):
+    return bus.routes(), lambda r: table([[x["route"], x["name"]] for x in r["routes"]], ["Route", "Name"])
+
+
+def cmd_bus_directions(a: argparse.Namespace):
+    return bus.directions(a.route), lambda r: "\n".join(r["directions"])
+
+
+def cmd_bus_stops(a: argparse.Namespace):
+    return bus.stops(a.route, a.direction), lambda r: table([[s["stop_id"], s["name"]] for s in r["stops"]], ["Stop id", "Name"])
+
+
+def cmd_bus_find(a: argparse.Namespace):
+    lat = lon = None
+    if a.near:
+        lat, lon, _ = places.locate(a.near)
+    result = gtfs.find_bus_stops(query=a.query, lat=lat, lon=lon, radius_m=a.radius, limit=a.limit)
+    return result, lambda r: table(
+        [[s["stop_id"], s["name"], _stop_direction(s.get("description")), s.get("distance_m", "")] for s in r["stops"]],
+        ["Stop id", "Name", "Direction", "m"],
+    )
+
+
+def _stop_direction(description: str | None) -> str:
+    """GTFS stop_desc reads "5900 W Jackson, Eastbound, Southside of the Street"."""
+    parts = (description or "").split(", ")
+    return parts[1] if len(parts) > 1 else ""
+
+
+def cmd_divvy(a: argparse.Namespace):
+    lat, lon, label = places.locate(a.where)
+    result = divvy.stations_near(lat, lon, radius_m=a.radius, limit=a.limit)
+    result["near"] = label
+    return result, lambda r: fmt_divvy(r["stations"])
+
+
+def cmd_nearby(a: argparse.Namespace):
+    lat, lon, label = places.locate(a.where)
+    result = places.nearby(lat, lon, radius_m=a.radius, limit=a.limit)
+    result["near"] = label
+    return result, fmt_nearby
+
+
+def cmd_ridership_station(a: argparse.Namespace):
+    return ridership.station(a.station, start=a.start, end=a.end, monthly=a.monthly, include_rows=a.rows), fmt_ridership
+
+
+def cmd_ridership_bus(a: argparse.Namespace):
+    return ridership.bus_route(a.route, start=a.start, end=a.end, include_rows=a.rows), fmt_ridership
+
+
+def cmd_record(a: argparse.Namespace):
+    stop = threading.Event()
+
+    def handle(signum: int, frame: Any) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGINT, handle)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, handle)
+    db = a.db or str(config.history_db_path())
+    print(f"Recording train positions every {a.interval:.0f} s to {db} (Ctrl+C stops).", file=sys.stderr)
+
+    def on_poll(p: dict[str, Any]) -> None:
+        if not a.quiet:
+            status = f"{p['trains']} trains" if p["ok"] else f"failed: {p['error']}"
+            print(f"{p['ts']}  {status}", file=sys.stderr, flush=True)
+
+    result = history.record(db_path=a.db, interval=a.interval, line_filter=a.line, max_polls=a.polls, on_poll=on_poll, stop=stop)
+    return result, lambda r: f"Stopped after {r['polls']} polls ({r['ok']} ok). Database: {r['db']}"
+
+
+def cmd_history_summary(a: argparse.Namespace):
+    result = history.summary(since=a.since, until=a.until, line=a.line, db_path=a.db)
+
+    def fmt(r: dict[str, Any]) -> str:
+        rows = [[k, v["avg_trains_in_service"], v["max_trains_in_service"], v["distinct_runs"],
+                 f"{100 * v['delayed_share']:.1f}%" if v["delayed_share"] is not None else ""] for k, v in r["lines"].items()]
+        head = f"{r['polls_ok']}/{r['polls']} polls ok, {_clock(r['from'])}–{_clock(r['to'])}; outages: {len(r['outages'])}"
+        return _join(head, table(rows, ["Line", "Avg trains", "Max", "Runs", "Delayed"]), _notes(r))
+
+    return result, fmt
+
+
+def cmd_history_headways(a: argparse.Namespace):
+    result = history.headways(a.station, a.line, since=a.since, until=a.until, db_path=a.db)
+
+    def fmt(r: dict[str, Any]) -> str:
+        rows = [[d, v["trains_passed"], v.get("median_min", ""), v.get("p90_min", ""), v.get("max_min", ""),
+                 v.get("bunched_under_2min", "")] for d, v in r["directions"].items()]
+        return _join(f"{r['line']} Line at {r['station']['name']}",
+                     table(rows, ["Direction", "Trains", "Median min", "P90", "Max", "<2 min"]) if rows else "No passages recorded.",
+                     _notes(r))
+
+    return result, fmt
+
+
+def cmd_sync(a: argparse.Namespace):
+    result: dict[str, Any] = {}
+    if a.stations or not a.gtfs:
+        result["stations"] = stations.sync()
+    if a.gtfs:
+        print("Downloading the CTA GTFS feed (about 50 MB)...", file=sys.stderr)
+        result["gtfs"] = gtfs.sync()
+    return result, fmt_json
+
+
+def cmd_doctor(a: argparse.Namespace):
+    idx = stations.index()
+    checks: dict[str, Any] = {
+        "version": __version__,
+        "data_dir": str(config.data_dir()),
+        config.TRAIN_KEY_ENV: "set" if config.train_key() else f"missing (get one at {config.TRAIN_KEY_URL})",
+        config.BUS_KEY_ENV: "set" if config.bus_key() else f"missing (get one at {config.BUS_KEY_URL})",
+        "stations": f"{len(idx.by_map_id)} stations, {idx.source}",
+        "gtfs_bus_stops": "synced" if gtfs.available() else "not synced (chitransit sync --gtfs)",
+        "history_db": str(config.history_db_path()) if config.history_db_path().exists() else "none yet (chitransit record)",
+    }
+    probes: list[tuple[str, Callable[[], Any]]] = [("alerts_api", lambda: alerts.route_status())]
+    if config.train_key():
+        probes.append(("train_tracker", lambda: train.positions("red")))
+    if config.bus_key():
+        probes.append(("bus_tracker", lambda: bus.directions("22")))
+    for name, probe in probes:
+        try:
+            probe()
+            checks[name] = "ok"
+        except ChiTransitError as exc:
+            checks[name] = f"failed: {exc}"
+    return checks, lambda r: "\n".join(f"{k}: {v}" for k, v in r.items())
+
+
+# -- parser -----------------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON instead of a table")
+
+    p = argparse.ArgumentParser(
+        prog="chitransit",
+        description="Chicago transit data for people and agents: CTA 'L', the Loop, buses, alerts, Divvy, ridership.",
+        parents=[common],
+    )
+    p.add_argument("--version", action="version", version=f"chitransit {__version__}")
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def add(name: str, func: Callable, help_text: str, parent: Any = sub) -> argparse.ArgumentParser:
+        sp = parent.add_parser(name, help=help_text, description=help_text, parents=[common])
+        sp.set_defaults(func=func)
+        return sp
+
+    sp = add("stations", cmd_stations, "Search 'L' stations by name, list by line, near a place, or the Loop.")
+    sp.add_argument("query", nargs="?")
+    sp.add_argument("--line")
+    sp.add_argument("--near", help="LAT,LON or a station name")
+    sp.add_argument("--loop", action="store_true", help="only stations on the elevated Loop")
+    sp.add_argument("--platforms", action="store_true", help="include platform (stop) ids")
+    sp.add_argument("--limit", type=int, default=10)
+
+    sp = add("station", cmd_station, "Show one station with its platforms, ids and accessibility.")
+    sp.add_argument("station")
+    sp.add_argument("--line")
+
+    sp = add("arrivals", cmd_arrivals, "Next trains at an 'L' station (needs CTA_TRAIN_API_KEY).")
+    sp.add_argument("station", help="name, map id (4xxxx) or platform id (3xxxx)")
+    sp.add_argument("--line")
+    sp.add_argument("--max", type=int)
+
+    sp = add("positions", cmd_positions, "Live positions of every train (needs CTA_TRAIN_API_KEY).")
+    sp.add_argument("--line", action="append", help="repeat or comma-separate; default all lines")
+    sp.add_argument("--loop", action="store_true", help="only trains heading to a Loop elevated station")
+
+    sp = add("follow", cmd_follow, "Follow one train by run number (needs CTA_TRAIN_API_KEY).")
+    sp.add_argument("run")
+
+    add("loop", cmd_loop, "The Loop right now: trains on the elevated ring and subways, line status, alerts.")
+
+    sp = add("status", cmd_status, "CTA's status line for each 'L' line (no key).")
+    sp.add_argument("--all", action="store_true", help="include bus routes")
+
+    sp = add("alerts", cmd_alerts, "Service alerts (no key). Defaults to all rail alerts.")
+    sp.add_argument("--line")
+    sp.add_argument("--station")
+    sp.add_argument("--bus-route")
+    sp.add_argument("--bus", action="store_true", help="include bus alerts")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("--elevators", dest="elevators", action="store_const", const=True, help="only elevator outages")
+    g.add_argument("--no-elevators", dest="elevators", action="store_const", const=False, help="hide elevator outages")
+    sp.add_argument("--upcoming", action="store_true", help="include alerts that have not started")
+    sp.add_argument("--details", action="store_true", help="include full alert text")
+
+    bp = add("bus", None, "CTA buses (needs CTA_BUS_API_KEY, except `bus find`).")
+    bsub = bp.add_subparsers(dest="bus_command", required=True, metavar="BUS_COMMAND")
+    sp = add("arrivals", cmd_bus_arrivals, "Predicted buses at stop ids.", bsub)
+    sp.add_argument("stops", nargs="+")
+    sp.add_argument("--route", action="append")
+    sp.add_argument("--top", type=int)
+    sp = add("vehicles", cmd_bus_vehicles, "Live bus positions on routes.", bsub)
+    sp.add_argument("routes", nargs="*")
+    sp.add_argument("--vehicle", action="append")
+    add("routes", cmd_bus_routes, "All bus routes.", bsub)
+    sp = add("directions", cmd_bus_directions, "Directions a route runs.", bsub)
+    sp.add_argument("route")
+    sp = add("stops", cmd_bus_stops, "Stops for a route and direction.", bsub)
+    sp.add_argument("route")
+    sp.add_argument("direction", help="Northbound, Southbound, Eastbound, Westbound (or N/S/E/W)")
+    sp = add("find", cmd_bus_find, "Find bus stops by name or location from synced GTFS (no key).", bsub)
+    sp.add_argument("query", nargs="?")
+    sp.add_argument("--near")
+    sp.add_argument("--radius", type=float, default=400)
+    sp.add_argument("--limit", type=int, default=10)
+
+    sp = add("divvy", cmd_divvy, "Divvy bikes, e-bikes and docks near a place (no key).")
+    sp.add_argument("where", help="LAT,LON or a station name")
+    sp.add_argument("--radius", type=float, default=500)
+    sp.add_argument("--limit", type=int, default=10)
+
+    sp = add("nearby", cmd_nearby, "'L' stations, Divvy stations and bus stops near a place.")
+    sp.add_argument("where", help="LAT,LON or a station name")
+    sp.add_argument("--radius", type=float, default=600)
+    sp.add_argument("--limit", type=int, default=5)
+
+    rp = add("ridership", None, "Historical ridership from the Chicago Data Portal (no key).")
+    rsub = rp.add_subparsers(dest="ridership_command", required=True, metavar="KIND")
+    sp = add("station", cmd_ridership_station, "Entries at an 'L' station.", rsub)
+    sp.add_argument("station")
+    sp.add_argument("--from", dest="start")
+    sp.add_argument("--to", dest="end")
+    sp.add_argument("--monthly", action="store_true")
+    sp.add_argument("--rows", action="store_true", help="include daily rows")
+    sp = add("bus", cmd_ridership_bus, "Boardings on a bus route.", rsub)
+    sp.add_argument("route")
+    sp.add_argument("--from", dest="start")
+    sp.add_argument("--to", dest="end")
+    sp.add_argument("--rows", action="store_true")
+
+    sp = add("record", cmd_record, "Poll train positions into a SQLite history database (needs CTA_TRAIN_API_KEY).")
+    sp.add_argument("--interval", type=float, default=60.0, help="seconds between polls (min 15)")
+    sp.add_argument("--line", action="append")
+    sp.add_argument("--db")
+    sp.add_argument("--polls", type=int, help="stop after this many polls")
+    sp.add_argument("--quiet", action="store_true")
+
+    hp = add("history", None, "Questions about recorded train positions.")
+    hsub = hp.add_subparsers(dest="history_command", required=True, metavar="QUERY")
+    sp = add("summary", cmd_history_summary, "Trains in service and delay share per line.", hsub)
+    sp.add_argument("--since", default="24h")
+    sp.add_argument("--until")
+    sp.add_argument("--line")
+    sp.add_argument("--db")
+    sp = add("headways", cmd_history_headways, "Gaps between trains at a station.", hsub)
+    sp.add_argument("station")
+    sp.add_argument("--line", required=True)
+    sp.add_argument("--since", default="24h")
+    sp.add_argument("--until")
+    sp.add_argument("--db")
+
+    sp = add("sync", cmd_sync, "Refresh the 'L' station list (default) or download GTFS bus stops.")
+    sp.add_argument("--stations", action="store_true")
+    sp.add_argument("--gtfs", action="store_true")
+
+    add("doctor", cmd_doctor, "Check keys, data and connectivity.")
+    add("mcp", None, "Run the MCP server on stdio.")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "mcp":
+        from chitransit.mcp_server import run
+
+        run()
+        return 0
+    func = getattr(args, "func", None)
+    if func is None:
+        parser.print_help()
+        return 2
+    try:
+        result, formatter = func(args)
+    except ChiTransitError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    as_json = getattr(args, "json", False) or os.environ.get("CHITRANSIT_JSON") == "1"
+    print(fmt_json(result) if as_json else formatter(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,6 @@
+{"ctatt": {"tmst": "2026-11-30T08:00:40", "errCd": "0", "errNm": null,
+  "position": {"lat": "41.8787", "lon": "-87.6338", "heading": "358"},
+  "eta": [
+    {"staId": "40460", "stpId": "30090", "staNm": "Merchandise Mart", "stpDe": "Service toward Kimball", "rn": "412", "rt": "Brown Line", "destSt": "30249", "destNm": "Kimball", "trDr": "1", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:05:00", "isApp": "0", "isSch": "0", "isDly": "0", "isFlt": "0", "flags": null},
+    {"staId": "40730", "stpId": "30142", "staNm": "Washington/Wells", "stpDe": "Outer Loop", "rn": "412", "rt": "Brown Line", "destSt": "30249", "destNm": "Kimball", "trDr": "1", "prdt": "2026-11-30T08:00:00", "arrT": "2026-11-30T08:01:00", "isApp": "1", "isSch": "0", "isDly": "0", "isFlt": "0", "flags": null}
+  ]}}

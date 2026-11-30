@@ -1,0 +1,87 @@
+# Data sources
+
+Every source chitransit uses, what it needs and what to watch for. All checked 2026-11-30 against
+the live endpoint unless marked otherwise.
+
+| Source | Endpoint | Key | Cache in chitransit |
+|---|---|---|---|
+| CTA Train Tracker | `https://lapi.transitchicago.com/api/1.0/{ttarrivals,ttpositions,ttfollow}.aspx` | `CTA_TRAIN_API_KEY` | 15 s |
+| CTA Bus Tracker v3 | `https://www.ctabustracker.com/bustime/api/v3/{getpredictions,getvehicles,getroutes,getdirections,getstops}` | `CTA_BUS_API_KEY` | 15 s live, 6 h static |
+| CTA Customer Alerts | `https://www.transitchicago.com/api/1.0/{alerts,routes}.aspx` | none | 60 s |
+| CTA static GTFS | `https://www.transitchicago.com/downloads/sch_data/google_transit.zip` (~51 MB) | none | on `sync --gtfs` |
+| 'L' stop list | Data Portal `8pix-ypme` | none | bundled snapshot; `sync` refreshes |
+| 'L' daily entries | Data Portal `5neh-572f` | none | 1 h |
+| 'L' monthly averages | Data Portal `t2rn-p8d7` | none | 1 h |
+| Bus daily boardings | Data Portal `jyb9-n7fm` | none | 1 h |
+| Divvy GBFS 2.3 | `https://gbfs.lyft.com/gbfs/2.3/chi/en/{station_information,station_status}.json` | none | 1 h info, 30 s status |
+
+## CTA Train Tracker
+
+Docs: <https://www.transitchicago.com/developers/ttdocs/>. Live calls were not run while building
+v0.1 (no key on the build machine); the parser follows the documented JSON and is tested against
+fixtures in that shape.
+
+- 100,000 requests per key per day; DoS protection may time out a single IP that floods it.
+- JSON values are all strings. Timestamps are Chicago local time without an offset
+  (`2015-04-30T20:23:53` in JSON, `20150430 20:23:53` in XML).
+- XML-to-JSON quirk: a list with one item comes back as an object (`eta`, `route`, `train`).
+- `ttarrivals`: `mapid` (4xxxx parent station) or `stpid` (3xxxx platform), optional `rt`, `max`.
+  At most 4 mapids/stpids/rts per call.
+- `ttpositions`: `rt` takes up to 8 lines, so one call covers the system. Route names are
+  lowercase (`red, blue, brn, g, org, p, pink, y`). Lat/lon/heading are empty for trains that
+  have not left their terminal.
+- `ttfollow`: `runnumber`; `rt` reads "Red Line" here, unlike the other calls.
+- Flags: `isApp` approaching/due, `isSch` schedule-based (not tracked), `isFlt` schedule fault
+  (the scheduled departure did not happen), `isDly` delayed (not moving between track circuits).
+- `trDr` 1/5 meanings are per line (Appendix C); chitransit maps them to text like "Kimball-bound".
+- Minutes: CTA recommends `arrT - prdt`, not `arrT - now`.
+- Error codes: 101 invalid key, 102 daily limit, 501 unknown run (follow).
+- `destNm` changes inside the Loop: an Orange train reads "Loop" until it enters the Loop,
+  then "Midway".
+
+## CTA Bus Tracker v3
+
+Docs: v3.0 guide rev. 2025-04-21 linked from <https://www.transitchicago.com/developers/bustracker/>.
+Not exercised live in v0.1 (no key); tested against fixtures built from the guide's examples.
+
+- 100,000 requests per key per day by default.
+- `format=json`, `tmres=s` for second resolution. Up to 10 stop ids, vehicle ids or routes per call.
+- Errors arrive as `bustime-response.error[]` with `msg`. "No arrival times", "No service
+  scheduled" and "No data found for parameter" mean "nothing to show", not failure.
+- `getdirections` returns `[{id, name}]` in v3 (v2 returned `[{dir}]`); chitransit reads both.
+- `psgld` (passenger load: FULL, HALF_EMPTY, EMPTY, N/A) is documented; whether CTA fills it is
+  unverified.
+
+## CTA Customer Alerts
+
+Docs: <https://www.transitchicago.com/developers/alerts/>. No key.
+
+- `ImpactedService.Service` is an object or a list. `ServiceType` R = rail line, T = rail
+  station (map id), B = bus route.
+- Purple Line Express alerts use route id `Pexp`.
+- Some station-specific alerts list only lines, not the station (the State/Lake closure from
+  2026-01-05 lists five lines and no station). `loop_status` also matches station names in the
+  headline, only for stations on a line the alert covers.
+- Elevator outages are manual entries with Impact "Elevator Status"; no entry means "assumed working".
+- `ttim=1` marks events that make Train Tracker less reliable.
+
+## Data Portal (Socrata)
+
+- 'L' stop list `8pix-ypme`: one row per platform; `map_id` is the parent station. Line columns
+  are `red, blue, g, brn, p, y, pnk, o` (the `pexp` column is gone from the current version).
+  Inner/Outer Loop platforms are named "(Inner Loop)" / "(Outer Loop)"; their `direction_id`
+  shows the Inner Loop runs clockwise.
+- Ridership lags about two months (latest day on 2026-11-30 was 2026-09-30). `daytype` W =
+  weekday, A = Saturday, U = Sunday/holiday. The monthly dataset spells the name column `stationame`.
+- State/Lake (40260) shows zero entries while it is closed.
+
+## Divvy GBFS
+
+- Feed index: <https://gbfs.lyft.com/gbfs/2.3/chi/gbfs.json> (`gbfs.divvybikes.com` redirects to the
+  1.1 feeds). `num_bikes_available` excludes scooters and includes e-bikes, so classic bikes =
+  `num_bikes_available - num_ebikes_available`.
+
+## Not available
+
+- Train crowding, a trip planner, and any archive of past arrivals or positions (hence `record`).
+- Metra (GTFS-RT, needs its own key and protobuf) is not wired in yet.
