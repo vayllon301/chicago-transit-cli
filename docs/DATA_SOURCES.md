@@ -46,15 +46,22 @@ matched the documented shape and the test fixtures.
 ## CTA Bus Tracker v3
 
 Docs: v3.0 guide rev. 2025-04-21 linked from <https://www.transitchicago.com/developers/bustracker/>.
-Not exercised live in v0.1 (no key); tested against fixtures built from the guide's examples.
+Exercised live 2026-11-30 at 03:48 Chicago time (routes, directions, stops, predictions, vehicles,
+rejected key, MCP over stdio): the fields chitransit reads matched the fixtures built from the
+guide's examples, except `spd` below. Tests still run on those fixtures.
 
 - 100,000 requests per key per day by default.
 - `format=json`, `tmres=s` for second resolution. Up to 10 stop ids, vehicle ids or routes per call.
 - Errors arrive as `bustime-response.error[]` with `msg`. "No arrival times", "No service
   scheduled" and "No data found for parameter" mean "nothing to show", not failure.
 - `getdirections` returns `[{id, name}]` in v3 (v2 returned `[{dir}]`); chitransit reads both.
-- `psgld` (passenger load: FULL, HALF_EMPTY, EMPTY, N/A) is documented; whether CTA fills it is
+- `psgld` (passenger load: FULL, HALF_EMPTY, EMPTY, N/A) is documented. In the live check it was
+  `N/A` on all 8 vehicles and empty on the prediction; whether CTA fills it at other hours is
   unverified.
+- Live `getvehicles` rows had no `spd`, so `speed_mph` was null.
+- `getstops` answers an unknown route or direction with "No data found for parameter";
+  chitransit returns an empty list without a note, and `getdirections` for an unknown route also
+  comes back empty.
 - `dyn` on predictions (guide p.47): 1 and 18 canceled, 4 drop-off only, 16 and 17 must not be
   shown. chitransit marks `canceled` / `drop_off_only` and drops 16/17.
 - Some APIs echo request parameters in error text; chitransit replaces the key with `***` in any
