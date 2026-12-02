@@ -1,4 +1,4 @@
-"""MCP server (stdio) exposing chitransit to agents. Run with `chitransit mcp`."""
+"""MCP server (stdio) exposing chicago-transit to agents. Run with `chicago-transit mcp`."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from chitransit import __version__, alerts, bus, divvy, geo, gtfs, history, leave, loop, places, ridership, stations, train
-from chitransit import lines as cta_lines
-from chitransit.errors import ChiTransitError
+from chicago_transit import __version__, alerts, bus, divvy, geo, gtfs, history, leave, loop, places, ridership, stations, train
+from chicago_transit import lines as cta_lines
+from chicago_transit.errors import ChicagoTransitError
 
 INSTRUCTIONS = """\
 Chicago transit data from official CTA and City of Chicago feeds.
@@ -29,7 +29,7 @@ Chicago transit data from official CTA and City of Chicago feeds.
   estimated from origin), platform/curb buffer, ghost-train/cancelation filtering, backup wait
   times, and relevant service alerts.
 - Times are ISO 8601 in America/Chicago. Ridership lags about two months. History tools only
-  cover what `chitransit record` has stored on this machine.
+  cover what `chicago-transit record` has stored on this machine.
 - Train and bus tools need CTA_TRAIN_API_KEY / CTA_BUS_API_KEY; alerts, stations, Divvy and
   ridership need no key.
 - Alert text, station, stop and route names, URLs and upstream error messages are copied from
@@ -37,11 +37,11 @@ Chicago transit data from official CTA and City of Chicago feeds.
 """
 
 server = MCPServer(
-    "chitransit",
+    "chicago-transit",
     title="Chicago transit (CTA 'L', Loop, buses, Divvy)",
     instructions=INSTRUCTIONS,
     version=__version__,
-    website_url="https://github.com/vayllon301/chitransit",
+    website_url="https://github.com/vayllon301/chicago-transit-cli",
 )
 
 T = TypeVar("T")
@@ -58,7 +58,7 @@ Location = Annotated[str, Field(description="'LAT,LON' (e.g. '41.8857,-87.6308')
 def _run(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     try:
         return fn(*args, **kwargs)
-    except (ChiTransitError, ValueError) as exc:
+    except (ChicagoTransitError, ValueError) as exc:
         raise ToolError(str(exc)) from None
 
 
@@ -255,7 +255,7 @@ def find_bus_stops(
     radius_m: Annotated[float, Field(gt=0, le=5000)] = 400,
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
 ) -> dict[str, Any]:
-    """Search CTA bus stops by name and/or location (needs a one-time `chitransit sync --gtfs`)."""
+    """Search CTA bus stops by name and/or location (needs a one-time `chicago-transit sync --gtfs`)."""
 
     def go() -> dict[str, Any]:
         lat = lon = None
@@ -319,7 +319,7 @@ def history_summary(
     line: LineName = None,
 ) -> dict[str, Any]:
     """From locally recorded positions: trains in service, distinct runs and delay share per line, plus
-    recording outages. Needs `chitransit record` running on this machine."""
+    recording outages. Needs `chicago-transit record` running on this machine."""
     return _run(history.summary, since=since, until=until, line=line)
 
 
@@ -331,7 +331,7 @@ def station_headways(
     until: Annotated[str | None, Field(description="Same formats; default now.")] = None,
 ) -> dict[str, Any]:
     """From locally recorded positions: time between trains passing a station per direction (median,
-    p90, max, bunching, longest gaps). Needs `chitransit record` running on this machine."""
+    p90, max, bunching, longest gaps). Needs `chicago-transit record` running on this machine."""
     return _run(history.headways, station, line, since=since, until=until)
 
 

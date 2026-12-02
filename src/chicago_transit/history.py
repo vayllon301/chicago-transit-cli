@@ -1,6 +1,6 @@
 """Record live 'L' train positions to SQLite and answer questions about the past.
 
-CTA serves only the present, so history starts when you run `chitransit record`. One
+CTA serves only the present, so history starts when you run `chicago-transit record`. One
 ttpositions request covers all eight lines, so polling every 60 s uses ~1,440 of the
 100,000 requests a key gets per day.
 """
@@ -16,8 +16,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from chitransit import config, lines, stations, timeutil, train
-from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
+from chicago_transit import config, lines, stations, timeutil, train
+from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 
 MIN_INTERVAL = 15.0
 SCHEMA_VERSION = 1
@@ -59,7 +59,7 @@ def connect(path: Path | str | None = None, create: bool = True) -> sqlite3.Conn
     db = Path(path) if path else config.history_db_path()
     if not create:
         if not db.exists():
-            raise NotFound(f"No history database at {db}. Start one with `chitransit record` (needs {config.TRAIN_KEY_ENV}).")
+            raise NotFound(f"No history database at {db}. Start one with `chicago-transit record` (needs {config.TRAIN_KEY_ENV}).")
         # Queries open the file read-only: no journal switch, no schema, no writes.
         conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
         conn.row_factory = sqlite3.Row
@@ -67,7 +67,7 @@ def connect(path: Path | str | None = None, create: bool = True) -> sqlite3.Conn
             conn.execute("SELECT 1 FROM polls LIMIT 1")
         except sqlite3.DatabaseError:
             conn.close()
-            raise NotFound(f"{db} is not a chitransit history database.") from None
+            raise NotFound(f"{db} is not a chicago-transit history database.") from None
         return conn
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db, timeout=30)

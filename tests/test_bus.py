@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from chitransit import bus
-from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
+from chicago_transit import bus
+from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 
 from .conftest import BUS_KEY, load
 

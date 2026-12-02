@@ -14,15 +14,15 @@ from typing import Any
 
 import httpx
 
-from chitransit import __version__
-from chitransit.errors import UpstreamError
+from chicago_transit import __version__
+from chicago_transit.errors import UpstreamError
 
 # httpx logs each request URL at INFO, and CTA keys travel in the query string. Keep those
 # loggers quiet so a host that turns on INFO logging (MCP servers do) never prints a key.
 for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
-USER_AGENT = f"chitransit/{__version__}"
+USER_AGENT = f"chicago-transit-cli/{__version__}"
 TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 
 _lock = threading.Lock()

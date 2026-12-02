@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 
-class ChiTransitError(Exception):
+class ChicagoTransitError(Exception):
     """Base class for every error this package raises on purpose."""
 
 
-class MissingAPIKey(ChiTransitError):
+class MissingAPIKey(ChicagoTransitError):
     def __init__(self, service: str, env_var: str, url: str):
         self.service = service
         self.env_var = env_var
@@ -18,7 +18,7 @@ class MissingAPIKey(ChiTransitError):
         )
 
 
-class UpstreamError(ChiTransitError):
+class UpstreamError(ChicagoTransitError):
     """The data source answered with an error, or could not be reached."""
 
     def __init__(self, service: str, message: str, code: str | None = None):
@@ -28,11 +28,11 @@ class UpstreamError(ChiTransitError):
         super().__init__(f"{prefix}: {message}")
 
 
-class NotFound(ChiTransitError):
+class NotFound(ChicagoTransitError):
     pass
 
 
-class Ambiguous(ChiTransitError):
+class Ambiguous(ChicagoTransitError):
     def __init__(self, message: str, candidates: list[dict[str, Any]]):
         self.candidates = candidates
         lines = "; ".join(

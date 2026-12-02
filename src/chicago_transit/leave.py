@@ -14,8 +14,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from chitransit import alerts, bus, geo, gtfs, lines, places, stations, timeutil, train
-from chitransit.errors import ChiTransitError, NotFound
+from chicago_transit import alerts, bus, geo, gtfs, lines, places, stations, timeutil, train
+from chicago_transit.errors import ChicagoTransitError, NotFound
 
 DEFAULT_TRAIN_BUFFER_MIN = 2.0
 DEFAULT_BUS_BUFFER_MIN = 1.0
@@ -693,7 +693,7 @@ def _train_alerts(
 ) -> list[dict[str, Any]]:
     try:
         raw = alerts.fetch_raw(active_only=True)
-    except ChiTransitError as exc:
+    except ChicagoTransitError as exc:
         notes.append(f"Alerts unavailable: {exc}")
         return []
 
@@ -725,7 +725,7 @@ def _bus_alerts(route_ids: set[str], notes: list[str]) -> list[dict[str, Any]]:
         return []
     try:
         raw = alerts.fetch_raw(active_only=True)
-    except ChiTransitError as exc:
+    except ChicagoTransitError as exc:
         notes.append(f"Alerts unavailable: {exc}")
         return []
 
@@ -859,7 +859,7 @@ def when_to_leave(
         raise ValueError("Give either line ('L') or bus_route (bus), not both.")
     if parsed_bus_routes and not parsed_bus_stops:
         raise ValueError(
-            "Give bus_stop when filtering by bus_route (find stop ids with `chitransit bus find` or `bus stops`)."
+            "Give bus_stop when filtering by bus_route (find stop ids with `chicago-transit bus find` or `bus stops`)."
         )
     if station is None and not parsed_bus_stops and origin is None:
         raise ValueError("Give a station, bus_stop, or origin.")
@@ -1026,7 +1026,7 @@ def when_to_leave(
         if not gtfs_by_id:
             raise NotFound(
                 "Cannot estimate walk time to bus stop(s) without synced GTFS coordinates. "
-                "Pass walk_minutes, or run `chitransit sync --gtfs` once."
+                "Pass walk_minutes, or run `chicago-transit sync --gtfs` once."
             )
         missing = [sid for sid in parsed_bus_stops if sid not in gtfs_by_id]
         if missing:

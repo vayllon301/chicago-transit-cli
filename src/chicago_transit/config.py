@@ -7,7 +7,7 @@ from pathlib import Path
 
 TRAIN_KEY_ENV = "CTA_TRAIN_API_KEY"
 BUS_KEY_ENV = "CTA_BUS_API_KEY"
-HOME_ENV = "CHITRANSIT_HOME"
+HOME_ENV = "CHICAGO_TRANSIT_HOME"
 
 TRAIN_KEY_URL = "https://www.transitchicago.com/developers/traintrackerapply/"
 BUS_KEY_URL = "https://www.transitchicago.com/developers/bustracker/"
@@ -35,7 +35,7 @@ def data_dir() -> Path:
         base = _env("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     else:
         base = _env("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "chitransit"
+    return Path(base) / "chicago-transit"
 
 
 def history_db_path() -> Path:

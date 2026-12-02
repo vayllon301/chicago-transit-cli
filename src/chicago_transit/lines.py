@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from chitransit.errors import NotFound
+from chicago_transit.errors import NotFound
 
 
 @dataclass(frozen=True)

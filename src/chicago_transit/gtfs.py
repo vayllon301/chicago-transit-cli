@@ -13,8 +13,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from chitransit import config, geo, net, stations, timeutil
-from chitransit.errors import NotFound, UpstreamError
+from chicago_transit import config, geo, net, stations, timeutil
+from chicago_transit.errors import NotFound, UpstreamError
 
 GTFS_URL = "https://www.transitchicago.com/downloads/sch_data/google_transit.zip"
 SERVICE = "CTA GTFS"
@@ -77,7 +77,7 @@ def bus_stops() -> list[dict[str, Any]]:
             return _bus_stops
         path = gtfs_dir() / "stops.txt"
         if not path.exists():
-            raise NotFound("Bus stop search needs the CTA GTFS feed. Run `chitransit sync --gtfs` once (about 50 MB).")
+            raise NotFound("Bus stop search needs the CTA GTFS feed. Run `chicago-transit sync --gtfs` once (about 50 MB).")
         rows = []
         with path.open(encoding="utf-8-sig", newline="") as fh:
             for r in csv.DictReader(fh):

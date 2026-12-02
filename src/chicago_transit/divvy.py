@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from chitransit import geo, net, timeutil
-from chitransit.errors import UpstreamError
+from chicago_transit import geo, net, timeutil
+from chicago_transit.errors import UpstreamError
 
 BASE = "https://gbfs.lyft.com/gbfs/2.3/chi/en"
 SERVICE = "Divvy GBFS"

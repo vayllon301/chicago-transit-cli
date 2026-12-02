@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from chitransit import alerts, lines, stations, timeutil, train
-from chitransit.errors import ChiTransitError
+from chicago_transit import alerts, lines, stations, timeutil, train
+from chicago_transit.errors import ChicagoTransitError
 
 
 def _loop_alerts(raw: list[dict[str, Any]], downtown_ids: set[str]) -> list[dict[str, Any]]:
@@ -50,7 +50,7 @@ def status() -> dict[str, Any]:
     trains_data: dict[str, Any] | None = None
     try:
         trains_data = train.positions()
-    except ChiTransitError as exc:
+    except ChicagoTransitError as exc:
         notes.append(f"Live train data unavailable: {exc}")
 
     station_alerts: dict[str, list[str]] = {}
@@ -63,7 +63,7 @@ def status() -> dict[str, Any]:
                     station_alerts.setdefault(map_id, []).append(str(alert.get("Headline") or ""))
         loop_alerts = [alerts.normalize(a) for a in picked]
         loop_alerts.sort(key=lambda a: (-(a["severity"] or 0), a["start"] or ""))
-    except ChiTransitError as exc:
+    except ChicagoTransitError as exc:
         loop_alerts = []
         notes.append(f"Alerts unavailable: {exc}")
 
@@ -73,7 +73,7 @@ def status() -> dict[str, Any]:
             for r in alerts.route_status()["routes"]
             if _code(r["route"]) in (lines.LOOP_LINES | lines.SUBWAY_LINES)
         }
-    except ChiTransitError as exc:
+    except ChicagoTransitError as exc:
         notes.append(f"Route status unavailable: {exc}")
 
     if trains_data is not None:

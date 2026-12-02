@@ -11,7 +11,7 @@ import sys
 import threading
 from typing import Any, Callable
 
-from chitransit import (
+from chicago_transit import (
     __version__,
     alerts,
     bus,
@@ -27,7 +27,7 @@ from chitransit import (
     stations,
     train,
 )
-from chitransit.errors import ChiTransitError
+from chicago_transit.errors import ChicagoTransitError
 
 # -- output helpers ---------------------------------------------------------------------------
 
@@ -471,8 +471,8 @@ def cmd_doctor(a: argparse.Namespace):
         config.TRAIN_KEY_ENV: "set" if config.train_key() else f"missing (get one at {config.TRAIN_KEY_URL})",
         config.BUS_KEY_ENV: "set" if config.bus_key() else f"missing (get one at {config.BUS_KEY_URL})",
         "stations": f"{len(idx.by_map_id)} stations, {idx.source}",
-        "gtfs_bus_stops": "synced" if gtfs.available() else "not synced (chitransit sync --gtfs)",
-        "history_db": str(config.history_db_path()) if config.history_db_path().exists() else "none yet (chitransit record)",
+        "gtfs_bus_stops": "synced" if gtfs.available() else "not synced (chicago-transit sync --gtfs)",
+        "history_db": str(config.history_db_path()) if config.history_db_path().exists() else "none yet (chicago-transit record)",
     }
     probes: list[tuple[str, Callable[[], Any]]] = [("alerts_api", lambda: alerts.route_status())]
     if config.train_key():
@@ -483,7 +483,7 @@ def cmd_doctor(a: argparse.Namespace):
         try:
             probe()
             checks[name] = "ok"
-        except ChiTransitError as exc:
+        except ChicagoTransitError as exc:
             checks[name] = f"failed: {exc}"
     return checks, lambda r: "\n".join(f"{k}: {v}" for k, v in r.items())
 
@@ -496,11 +496,11 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON instead of a table")
 
     p = argparse.ArgumentParser(
-        prog="chitransit",
+        prog="chicago-transit",
         description="Chicago transit data for people and agents: CTA 'L', the Loop, buses, alerts, Divvy, ridership.",
         parents=[common],
     )
-    p.add_argument("--version", action="version", version=f"chitransit {__version__}")
+    p.add_argument("--version", action="version", version=f"chicago-transit {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(name: str, func: Callable, help_text: str, parent: Any = sub) -> argparse.ArgumentParser:
@@ -638,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "mcp":
-        from chitransit.mcp_server import run
+        from chicago_transit.mcp_server import run
 
         run()
         return 0
@@ -648,13 +648,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         result, formatter = func(args)
-    except ChiTransitError as exc:
+    except ChicagoTransitError as exc:
         print(_safe(f"error: {exc}"), file=sys.stderr)
         return 1
     except ValueError as exc:
         print(_safe(f"error: {exc}"), file=sys.stderr)
         return 2
-    as_json = getattr(args, "json", False) or os.environ.get("CHITRANSIT_JSON") == "1"
+    as_json = getattr(args, "json", False) or os.environ.get("CHICAGO_TRANSIT_JSON") == "1"
     print(_safe(fmt_json(result) if as_json else formatter(result)))
     return 0
 

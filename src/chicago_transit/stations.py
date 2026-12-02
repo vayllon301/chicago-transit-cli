@@ -1,7 +1,7 @@
 """'L' station index: lookup by id, fuzzy name search, nearest stations and Loop geography.
 
 The list of stops comes from the City of Chicago Data Portal dataset "CTA - System Information -
-List of 'L' Stops" (8pix-ypme). A snapshot ships with the package; `chitransit sync stations`
+List of 'L' Stops" (8pix-ypme). A snapshot ships with the package; `chicago-transit sync stations`
 stores a fresh copy in the data directory, which then takes precedence.
 """
 
@@ -17,8 +17,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from chitransit import config, geo, lines, net
-from chitransit.errors import Ambiguous, NotFound
+from chicago_transit import config, geo, lines, net
+from chicago_transit.errors import Ambiguous, NotFound
 
 PORTAL_URL = "https://data.cityofchicago.org/resource/8pix-ypme.json"
 FILE_NAME = "l_stops.json"
@@ -357,7 +357,7 @@ def load_rows() -> tuple[list[dict[str, Any]], str]:
             return json.loads(path.read_text(encoding="utf-8")), f"synced ({path})"
         except (OSError, json.JSONDecodeError):
             pass
-    text = resources.files("chitransit.data").joinpath(FILE_NAME).read_text(encoding="utf-8")
+    text = resources.files("chicago_transit.data").joinpath(FILE_NAME).read_text(encoding="utf-8")
     return json.loads(text), "bundled"
 
 

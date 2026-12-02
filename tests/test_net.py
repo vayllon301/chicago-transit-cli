@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from chitransit import bus, net
-from chitransit.errors import UpstreamError
+from chicago_transit import bus, net
+from chicago_transit.errors import UpstreamError
 
 from .conftest import BUS_KEY
 

@@ -1,4 +1,4 @@
-from chitransit import alerts, loop
+from chicago_transit import alerts, loop
 
 from .conftest import load
 
@@ -81,7 +81,7 @@ def test_station_filter_matches_line_only_alert_by_headline(http):
 def test_blue_train_at_clark_lake_is_not_on_the_loop(http, capsys):
     import json
 
-    from chitransit import cli
+    from chicago_transit import cli
 
     payload = load("tt_positions.json")
     blue = next(r for r in payload["ctatt"]["route"] if r["@name"] == "blue")
@@ -109,13 +109,13 @@ def test_headline_match_abstains_when_several_stations_fit(http):
 
 
 def test_html_to_text_caps_the_markup_it_scans():
-    from chitransit.alerts import MAX_MARKUP, html_to_text
+    from chicago_transit.alerts import MAX_MARKUP, html_to_text
 
     text = html_to_text("a" * (MAX_MARKUP + 5000) + "<b>tail</b>", limit=10 * MAX_MARKUP)
     assert len(text) == MAX_MARKUP and "tail" not in text
 
 
 def test_html_to_text_collapses_unicode_spaces():
-    from chitransit.alerts import html_to_text
+    from chicago_transit.alerts import html_to_text
 
     assert html_to_text("a\u2003\u2003\u2003b<br>\u2003 c") == "a b\nc"

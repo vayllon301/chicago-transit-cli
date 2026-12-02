@@ -1,9 +1,9 @@
 # Data sources
 
-Every source chitransit uses, what it needs and what to watch for. All checked 2026-11-30 against
+Every source chicago-transit uses, what it needs and what to watch for. All checked 2026-11-30 against
 the live endpoint unless marked otherwise.
 
-| Source | Endpoint | Key | Cache in chitransit |
+| Source | Endpoint | Key | Cache in chicago-transit |
 |---|---|---|---|
 | CTA Train Tracker | `https://lapi.transitchicago.com/api/1.0/{ttarrivals,ttpositions,ttfollow}.aspx` | `CTA_TRAIN_API_KEY` | 15 s |
 | CTA Bus Tracker v3 | `https://www.ctabustracker.com/bustime/api/v3/{getpredictions,getvehicles,getroutes,getdirections,getstops}` | `CTA_BUS_API_KEY` | 15 s live, 6 h static |
@@ -15,7 +15,7 @@ the live endpoint unless marked otherwise.
 | Bus daily boardings | Data Portal `jyb9-n7fm` | none | 1 h |
 | Divvy GBFS 2.3 | `https://gbfs.lyft.com/gbfs/2.3/chi/en/{station_information,station_status}.json` | none | 1 h info, 30 s status |
 
-No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chitransit refuses
+No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chicago-transit refuses
 redirects on requests that carry a key, since the key would travel with them, and stops reading at
 32 MB per JSON response, 256 MB for the GTFS zip and 64 MB for its `stops.txt`.
 
@@ -37,7 +37,7 @@ matched the documented shape and the test fixtures.
 - `ttfollow`: `runnumber`; `rt` reads "Red Line" here, unlike the other calls.
 - Flags: `isApp` approaching/due, `isSch` schedule-based (not tracked), `isFlt` schedule fault
   (the scheduled departure did not happen), `isDly` delayed (not moving between track circuits).
-- `trDr` 1/5 meanings are per line (Appendix C); chitransit maps them to text like "Kimball-bound".
+- `trDr` 1/5 meanings are per line (Appendix C); chicago-transit maps them to text like "Kimball-bound".
 - Minutes: CTA recommends `arrT - prdt`, not `arrT - now`.
 - Error codes: 101 invalid key, 102 daily limit, 501 unknown run (follow).
 - `destNm` changes inside the Loop: an Orange train reads "Loop" until it enters the Loop,
@@ -47,24 +47,24 @@ matched the documented shape and the test fixtures.
 
 Docs: v3.0 guide rev. 2025-04-21 linked from <https://www.transitchicago.com/developers/bustracker/>.
 Exercised live 2026-11-30 at 03:48 Chicago time (routes, directions, stops, predictions, vehicles,
-rejected key, MCP over stdio): the fields chitransit reads matched the fixtures built from the
+rejected key, MCP over stdio): the fields chicago-transit reads matched the fixtures built from the
 guide's examples, except `spd` below. Tests still run on those fixtures.
 
 - 100,000 requests per key per day by default.
 - `format=json`, `tmres=s` for second resolution. Up to 10 stop ids, vehicle ids or routes per call.
 - Errors arrive as `bustime-response.error[]` with `msg`. "No arrival times", "No service
   scheduled" and "No data found for parameter" mean "nothing to show", not failure.
-- `getdirections` returns `[{id, name}]` in v3 (v2 returned `[{dir}]`); chitransit reads both.
+- `getdirections` returns `[{id, name}]` in v3 (v2 returned `[{dir}]`); chicago-transit reads both.
 - `psgld` (passenger load: FULL, HALF_EMPTY, EMPTY, N/A) is documented. In the live check it was
   `N/A` on all 8 vehicles and empty on the prediction; whether CTA fills it at other hours is
   unverified.
 - Live `getvehicles` rows had no `spd`, so `speed_mph` was null.
 - `getstops` answers an unknown route or direction with "No data found for parameter";
-  chitransit returns an empty list without a note, and `getdirections` for an unknown route also
+  chicago-transit returns an empty list without a note, and `getdirections` for an unknown route also
   comes back empty.
 - `dyn` on predictions (guide p.47): 1 and 18 canceled, 4 drop-off only, 16 and 17 must not be
-  shown. chitransit marks `canceled` / `drop_off_only` and drops 16/17.
-- Some APIs echo request parameters in error text; chitransit replaces the key with `***` in any
+  shown. chicago-transit marks `canceled` / `drop_off_only` and drops 16/17.
+- Some APIs echo request parameters in error text; chicago-transit replaces the key with `***` in any
   upstream message before returning it.
 
 ## CTA Customer Alerts

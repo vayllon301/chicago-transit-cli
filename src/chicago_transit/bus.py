@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from chitransit import config, net, timeutil
-from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
-from chitransit.geo import to_float, to_int
+from chicago_transit import config, net, timeutil
+from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
+from chicago_transit.geo import to_float, to_int
 
 BASE = "https://www.ctabustracker.com/bustime/api/v3"
 SERVICE = "CTA Bus Tracker"

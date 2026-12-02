@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from chitransit import config, lines, net, stations, timeutil
-from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
-from chitransit.geo import to_float, to_int
+from chicago_transit import config, lines, net, stations, timeutil
+from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
+from chicago_transit.geo import to_float, to_int
 
 BASE = "https://lapi.transitchicago.com/api/1.0"
 SERVICE = "CTA Train Tracker"

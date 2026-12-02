@@ -9,8 +9,8 @@ import html
 import re
 from typing import Any
 
-from chitransit import lines, net, stations, timeutil
-from chitransit.errors import UpstreamError
+from chicago_transit import lines, net, stations, timeutil
+from chicago_transit.errors import UpstreamError
 
 BASE = "https://www.transitchicago.com/api/1.0"
 SERVICE = "CTA Customer Alerts"

@@ -1,7 +1,7 @@
 import pytest
 
-from chitransit import lines, stations
-from chitransit.errors import Ambiguous, NotFound
+from chicago_transit import lines, stations
+from chicago_transit.errors import Ambiguous, NotFound
 
 
 @pytest.mark.parametrize(

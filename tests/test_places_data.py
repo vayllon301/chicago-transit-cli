@@ -1,6 +1,6 @@
 import json
 
-from chitransit import divvy, gtfs, places, ridership
+from chicago_transit import divvy, gtfs, places, ridership
 
 from .conftest import load
 
@@ -71,7 +71,7 @@ def test_station_ridership_default_window(http):
 def test_bus_ridership_validates_route(http):
     import pytest
 
-    from chitransit.errors import NotFound
+    from chicago_transit.errors import NotFound
 
     with pytest.raises(NotFound):
         ridership.bus_route("22' OR '1'='1")
@@ -94,8 +94,8 @@ def test_monthly_ridership_defaults_to_twelve_months(http):
 def test_station_id_is_validated_before_soql(http, tmp_path):
     import pytest
 
-    from chitransit import stations
-    from chitransit.errors import NotFound
+    from chicago_transit import stations
+    from chicago_transit.errors import NotFound
 
     rows, _ = stations.load_rows()
     for row in rows:
@@ -116,7 +116,7 @@ def test_gtfs_sync_refuses_an_oversized_member(http, tmp_path, monkeypatch):
     import httpx
     import pytest
 
-    from chitransit.errors import UpstreamError
+    from chicago_transit.errors import UpstreamError
 
     def feed(stops: str) -> httpx.Response:
         buf = io.BytesIO()

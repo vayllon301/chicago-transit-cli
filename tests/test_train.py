@@ -1,7 +1,7 @@
 import pytest
 
-from chitransit import train
-from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
+from chicago_transit import train
+from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 
 from .conftest import TRAIN_KEY, load
 

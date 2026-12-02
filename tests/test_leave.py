@@ -9,9 +9,9 @@ import httpx
 import pytest
 from mcp import Client
 
-from chitransit import cli, gtfs, leave, net, timeutil
-from chitransit.errors import Ambiguous, MissingAPIKey, NotFound, UpstreamError
-from chitransit.mcp_server import server
+from chicago_transit import cli, gtfs, leave, net, timeutil
+from chicago_transit.errors import Ambiguous, MissingAPIKey, NotFound, UpstreamError
+from chicago_transit.mcp_server import server
 
 from .conftest import BUS_KEY, TRAIN_KEY, load
 
@@ -544,7 +544,7 @@ def test_conservative_rounding_never_turns_missed_into_leave_now_or_rounds_wait_
 
 def test_estimated_walk_preserves_second_precision_and_rounds_up(http):
     # Damen Brown is at (41.966286, -87.678639). Pick a point straight south so exact walk is ~362.4s (6.04m).
-    from chitransit import geo, stations
+    from chicago_transit import geo, stations
 
     damen = stations.index().by_map_id["40090"]
     # Choose speed=1.25 m/s so walk_s = distance_m * 1.25 / 1.25 = distance_m seconds!

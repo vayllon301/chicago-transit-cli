@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from chitransit import divvy, geo, gtfs, stations
-from chitransit.errors import ChiTransitError
+from chicago_transit import divvy, geo, gtfs, stations
+from chicago_transit.errors import ChicagoTransitError
 
 
 def locate(where: str) -> tuple[float, float, str]:
@@ -49,12 +49,12 @@ def nearby(
     if include_divvy:
         try:
             out["divvy"] = divvy.stations_near(lat, lon, radius_m=radius_m, limit=limit)["stations"]
-        except ChiTransitError as exc:
+        except ChicagoTransitError as exc:
             notes.append(f"Divvy unavailable: {exc}")
     if include_bus:
         if gtfs.available():
             out["bus_stops"] = gtfs.find_bus_stops(lat=lat, lon=lon, radius_m=radius_m, limit=limit)["stops"]
         else:
-            notes.append("Bus stops omitted: run `chitransit sync --gtfs` once to enable bus stop search.")
+            notes.append("Bus stops omitted: run `chicago-transit sync --gtfs` once to enable bus stop search.")
     out["notes"] = notes
     return out

@@ -7,7 +7,7 @@ from typing import Any, Callable
 import httpx
 import pytest
 
-from chitransit import gtfs, net, stations
+from chicago_transit import gtfs, net, stations
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TRAIN_KEY = "train-key-for-tests"
@@ -45,7 +45,7 @@ class FakeHTTP:
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CHITRANSIT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("CHICAGO_TRANSIT_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CTA_TRAIN_API_KEY", TRAIN_KEY)
     monkeypatch.setenv("CTA_BUS_API_KEY", BUS_KEY)
     stations.reset_index()

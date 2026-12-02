@@ -2,8 +2,8 @@ import time
 
 import pytest
 
-from chitransit import history, train
-from chitransit.errors import MissingAPIKey, NotFound, UpstreamError
+from chicago_transit import history, train
+from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 
 
 def _train(run, next_map_id, direction="Kimball-bound", delayed=False):
@@ -110,7 +110,7 @@ def test_queries_do_not_write_to_the_database(tmp_path):
     conn.execute("CREATE TABLE mine(x)")
     conn.commit()
     conn.close()
-    with pytest.raises(NotFound, match="not a chitransit history database"):
+    with pytest.raises(NotFound, match="not a chicago-transit history database"):
         history.summary(db_path=foreign)
     conn = sqlite3.connect(foreign)
     assert [r[0] for r in conn.execute("SELECT name FROM sqlite_master")] == ["mine"]

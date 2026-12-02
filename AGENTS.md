@@ -1,4 +1,4 @@
-# Working on chitransit (for any agent)
+# Working on chicago-transit-cli (for any agent)
 
 Public OSS repo (MIT). CLI + MCP server over CTA and City of Chicago transit feeds. Everything
 here is public: no private notes, no keys, no personal data.
@@ -7,15 +7,15 @@ here is public: no private notes, no keys, no personal data.
 
 | Path | What |
 |---|---|
-| `src/chitransit/train.py` | Train Tracker: arrivals, positions, follow |
-| `src/chitransit/bus.py` | Bus Tracker v3 |
-| `src/chitransit/alerts.py` | Customer Alerts and route status |
-| `src/chitransit/loop.py` | `loop_status`: Loop trains, subways, downtown alerts |
-| `src/chitransit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains and buses |
-| `src/chitransit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
-| `src/chitransit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py` | Divvy, Data Portal, GTFS bus stops, nearby |
-| `src/chitransit/history.py` | SQLite recorder and headway/summary queries |
-| `src/chitransit/cli.py`, `mcp_server.py` | The two front ends; keep them thin |
+| `src/chicago_transit/train.py` | Train Tracker: arrivals, positions, follow |
+| `src/chicago_transit/bus.py` | Bus Tracker v3 |
+| `src/chicago_transit/alerts.py` | Customer Alerts and route status |
+| `src/chicago_transit/loop.py` | `loop_status`: Loop trains, subways, downtown alerts |
+| `src/chicago_transit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains and buses |
+| `src/chicago_transit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
+| `src/chicago_transit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py` | Divvy, Data Portal, GTFS bus stops, nearby |
+| `src/chicago_transit/history.py` | SQLite recorder and headway/summary queries |
+| `src/chicago_transit/cli.py`, `mcp_server.py` | The two front ends; keep them thin |
 | `docs/DATA_SOURCES.md` | Endpoints, keys, limits, quirks, with check dates |
 | `tests/` | Offline tests; `tests/fixtures/` holds responses in each API's documented shape |
 
@@ -41,11 +41,11 @@ here is public: no private notes, no keys, no personal data.
 ```bash
 uv sync
 uv run pytest -q
-uv run chitransit doctor     # live checks; train/bus probes only run when keys are set
+uv run chicago-transit doctor     # live checks; train/bus probes only run when keys are set
 ```
 
-Refresh the bundled station list with `uv run chitransit sync` and copy the synced
-`l_stops.json` into `src/chitransit/data/` when CTA changes stations.
+Refresh the bundled station list with `uv run chicago-transit sync` and copy the synced
+`l_stops.json` into `src/chicago_transit/data/` when CTA changes stations.
 
 ## Status
 
@@ -53,4 +53,8 @@ v0.1.0 (2026-11-30). Exercised live: Train Tracker (arrivals, positions, follow,
 history, MCP over stdio), Bus Tracker (routes, directions, stops, predictions, vehicles, MCP over
 stdio), alerts, route status, stations, GTFS, Divvy, ridership.
 
-Next: Metra GTFS-RT; PyPI release.
+Renamed from `chitransit` on 2026-12-02: that name belongs to a ChiTransit mobile app and to
+sohammandal/chitransit. Distribution and repo `chicago-transit-cli`, import package
+`chicago_transit`, command `chicago-transit`, env prefix `CHICAGO_TRANSIT_`.
+
+Next: Metra GTFS-RT; PyPI release (`chicago-transit-cli` was free on 2026-12-02).

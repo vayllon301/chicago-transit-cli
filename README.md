@@ -1,6 +1,6 @@
-# chitransit
+# chicago-transit-cli
 
-Chicago transit data for AI agents and people. `chitransit` is a command-line tool and an MCP
+Chicago transit data for AI agents and people. `chicago-transit` is a command-line tool and an MCP
 server built on the official CTA and City of Chicago feeds:
 
 - **'L' trains:** arrivals at any station, live positions of every train, follow one train by run number
@@ -21,11 +21,11 @@ It talks to CTA directly with your own free keys: no proxy, no account with anyo
 Python 3.10 or newer. With [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv tool install git+https://github.com/vayllon301/chitransit
-chitransit doctor
+uv tool install git+https://github.com/vayllon301/chicago-transit-cli
+chicago-transit doctor
 ```
 
-Or run it without installing: `uvx --from git+https://github.com/vayllon301/chitransit chitransit loop`.
+Or run it without installing: `uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit loop`.
 
 ## API keys
 
@@ -36,38 +36,38 @@ Or run it without installing: `uvx --from git+https://github.com/vayllon301/chit
 | Alerts, line status, stations, Divvy, ridership, GTFS bus stop search | none | |
 
 Set them as environment variables (see `.env.example`). Each key allows 100,000 requests a day.
-Keys travel in the query string, so chitransit never logs request URLs or puts them in errors.
+Keys travel in the query string, so chicago-transit never logs request URLs or puts them in errors.
 
 ## Command line
 
 ```bash
-chitransit loop                                  # the Loop right now
-chitransit arrivals "Clark/Lake"                 # next trains (names are fuzzy: "clark and lake" works)
-chitransit arrivals western --line brown         # several stations share a name; pick by line
-chitransit leave "Clark/Lake" --line brown --to kimball --walk 6
-chitransit leave --from 41.881,-87.630 --line blue --to ohare
-chitransit leave --bus-stop 1850 --route 22 --walk 4
-chitransit positions --line red --line blue      # every train on those lines
-chitransit follow 412                            # one train's upcoming stops
-chitransit status                                # CTA's status line for each 'L' line
-chitransit alerts --station "Washington/Wabash"  # alerts for a station (or --line, --bus-route, --elevators)
-chitransit stations library                      # search stations; --near LAT,LON; --loop
-chitransit bus arrivals 1850 --route 22          # bus predictions at stop ids
-chitransit bus vehicles 22 36                    # live buses on routes
-chitransit bus stops 22 Northbound               # stop ids for a route and direction
-chitransit sync --gtfs                           # once: download CTA GTFS (~50 MB) for bus stop search
-chitransit bus find "Michigan & Washington"      # bus stops by name, or --near
-chitransit divvy "Clark/Lake"                    # Divvy near a station or LAT,LON
-chitransit nearby 41.8789,-87.6359               # 'L', Divvy and bus stops around a point
-chitransit ridership station "Clark/Lake"        # latest 30 published days; --monthly, --from, --to
-chitransit ridership bus 22
+chicago-transit loop                                  # the Loop right now
+chicago-transit arrivals "Clark/Lake"                 # next trains (names are fuzzy: "clark and lake" works)
+chicago-transit arrivals western --line brown         # several stations share a name; pick by line
+chicago-transit leave "Clark/Lake" --line brown --to kimball --walk 6
+chicago-transit leave --from 41.881,-87.630 --line blue --to ohare
+chicago-transit leave --bus-stop 1850 --route 22 --walk 4
+chicago-transit positions --line red --line blue      # every train on those lines
+chicago-transit follow 412                            # one train's upcoming stops
+chicago-transit status                                # CTA's status line for each 'L' line
+chicago-transit alerts --station "Washington/Wabash"  # alerts for a station (or --line, --bus-route, --elevators)
+chicago-transit stations library                      # search stations; --near LAT,LON; --loop
+chicago-transit bus arrivals 1850 --route 22          # bus predictions at stop ids
+chicago-transit bus vehicles 22 36                    # live buses on routes
+chicago-transit bus stops 22 Northbound               # stop ids for a route and direction
+chicago-transit sync --gtfs                           # once: download CTA GTFS (~50 MB) for bus stop search
+chicago-transit bus find "Michigan & Washington"      # bus stops by name, or --near
+chicago-transit divvy "Clark/Lake"                    # Divvy near a station or LAT,LON
+chicago-transit nearby 41.8789,-87.6359               # 'L', Divvy and bus stops around a point
+chicago-transit ridership station "Clark/Lake"        # latest 30 published days; --monthly, --from, --to
+chicago-transit ridership bus 22
 ```
 
 Every command takes `--json` for machine-readable output.
 
 ## MCP server
 
-`chitransit mcp` runs an MCP server on stdio with 17 read-only tools:
+`chicago-transit mcp` runs an MCP server on stdio with 17 read-only tools:
 
 | Tool | What it answers |
 |---|---|
@@ -86,9 +86,9 @@ Every command takes `--json` for machine-readable output.
 Claude Code:
 
 ```bash
-claude mcp add chitransit \
+claude mcp add chicago-transit \
   --env CTA_TRAIN_API_KEY=your-train-key --env CTA_BUS_API_KEY=your-bus-key \
-  -- uvx --from git+https://github.com/vayllon301/chitransit chitransit mcp
+  -- uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit mcp
 ```
 
 Claude Desktop or any client with a JSON config:
@@ -96,9 +96,9 @@ Claude Desktop or any client with a JSON config:
 ```json
 {
   "mcpServers": {
-    "chitransit": {
+    "chicago-transit": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/vayllon301/chitransit", "chitransit", "mcp"],
+      "args": ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit", "mcp"],
       "env": { "CTA_TRAIN_API_KEY": "your-train-key", "CTA_BUS_API_KEY": "your-bus-key" }
     }
   }
@@ -108,9 +108,9 @@ Claude Desktop or any client with a JSON config:
 Codex (`~/.codex/config.toml`):
 
 ```toml
-[mcp_servers.chitransit]
+[mcp_servers.chicago-transit]
 command = "uvx"
-args = ["--from", "git+https://github.com/vayllon301/chitransit", "chitransit", "mcp"]
+args = ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit", "mcp"]
 env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 ```
 
@@ -130,14 +130,14 @@ env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 - **Times** are ISO 8601 in America/Chicago.
 - **Ridership** counts station entries (tap-ins) and is published with a lag of about two months.
 - **Not available from CTA:** train crowding, a trip planner, a history of past arrivals. Bus
-  Tracker v3 has a passenger-load field; chitransit passes it on when CTA fills it in.
+  Tracker v3 has a passenger-load field; chicago-transit passes it on when CTA fills it in.
 
 ## History recorder
 
 ```bash
-chitransit record                       # polls all lines every 60 s into the data directory
-chitransit history summary --since 24h  # trains in service, distinct runs, delay share, outages
-chitransit history headways "Clark/Lake" --line brown --since 7d
+chicago-transit record                       # polls all lines every 60 s into the data directory
+chicago-transit history summary --since 24h  # trains in service, distinct runs, delay share, outages
+chicago-transit history headways "Clark/Lake" --line brown --since 7d
 ```
 
 One request covers all eight lines, so 60-second polling uses about 1,440 of a key's 100,000
@@ -147,13 +147,13 @@ to about half the poll interval; gaps that span a recording outage are skipped.
 To keep it running on Linux, a systemd user service works:
 
 ```ini
-# ~/.config/systemd/user/chitransit-record.service
+# ~/.config/systemd/user/chicago-transit-record.service
 [Unit]
-Description=chitransit train position recorder
+Description=chicago-transit train position recorder
 
 [Service]
-EnvironmentFile=%h/.config/chitransit/env
-ExecStart=%h/.local/bin/chitransit record --quiet
+EnvironmentFile=%h/.config/chicago-transit/env
+ExecStart=%h/.local/bin/chicago-transit record --quiet
 Restart=on-failure
 RestartSec=30
 
@@ -161,8 +161,8 @@ RestartSec=30
 WantedBy=default.target
 ```
 
-Data lives in `$CHITRANSIT_HOME`, else `$XDG_DATA_HOME/chitransit` or `~/.local/share/chitransit`
-(`%LOCALAPPDATA%\chitransit` on Windows).
+Data lives in `$CHICAGO_TRANSIT_HOME`, else `$XDG_DATA_HOME/chicago-transit` or `~/.local/share/chicago-transit`
+(`%LOCALAPPDATA%\chicago-transit` on Windows).
 
 ## Data sources
 

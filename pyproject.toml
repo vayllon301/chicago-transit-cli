@@ -1,5 +1,5 @@
 [project]
-name = "chitransit"
+name = "chicago-transit-cli"
 version = "0.1.0"
 description = "CLI and MCP server that gives AI agents live and historical Chicago transit data: CTA 'L' trains, the Loop, buses, alerts, Divvy and ridership."
 readme = "README.md"
@@ -23,11 +23,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/vayllon301/chitransit"
-Issues = "https://github.com/vayllon301/chitransit/issues"
+Homepage = "https://github.com/vayllon301/chicago-transit-cli"
+Issues = "https://github.com/vayllon301/chicago-transit-cli/issues"
 
 [project.scripts]
-chitransit = "chitransit.cli:main"
+chicago-transit = "chicago_transit.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -35,6 +35,9 @@ dev = ["pytest>=8"]
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "chicago_transit"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
