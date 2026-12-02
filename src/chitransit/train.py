@@ -90,6 +90,7 @@ def normalize_eta(item: dict[str, Any], index: stations.StationIndex | None = No
         "stop_id": item.get("stpId"),
         "platform": item.get("stpDe"),
         "arrival": timeutil.iso_cta(item.get("arrT")),
+        **({"predicted_at": timeutil.iso_cta(item.get("prdt"))} if item.get("prdt") else {}),
         "minutes": minutes,
         "status": _status(due, delayed, live, minutes),
         "due": due,

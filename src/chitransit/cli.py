@@ -19,6 +19,7 @@ from chitransit import (
     divvy,
     gtfs,
     history,
+    leave,
     lines,
     loop,
     places,
@@ -185,6 +186,85 @@ def fmt_ridership(r: dict[str, Any]) -> str:
     return _join(head, table([[x["date"], x["daytype"], x["rides"]] for x in rows], ["Date", "Day", "Rides"]) if rows else "", _notes(r))
 
 
+def fmt_leave(r: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if r["mode"] == "train":
+        st = r["target"]["station"]
+        plat = r["target"].get("platform")
+        where = f"{st['name']} — {plat['name']}" if plat else f"{st['name']} ({', '.join(st['lines'])})"
+    else:
+        stops = r["target"]["stops"]
+        where = "Bus " + ", ".join(f"{s['stop_id']} ({s['name']})" if s.get("name") else s["stop_id"] for s in stops)
+    parts.append(f"{where}, as of {_clock(r['as_of'])}")
+
+    walk = r["walk"]
+    if walk.get("minutes") is not None:
+        dist = f", {walk['distance_m']} m" if walk.get("distance_m") is not None else ""
+        parts.append(
+            f"Walk: {walk['minutes']:g} min ({walk['source']}{dist}) + "
+            f"{r['buffer_minutes']:g} min buffer = {r['lead_minutes']:g} min lead"
+        )
+    else:
+        parts.append(f"Walk: estimated per stop + {r['buffer_minutes']:g} min buffer")
+
+    for g in r["recommendations"]:
+        badge = g["action"].upper() + (f" ({g['confidence']})" if g.get("confidence") else "")
+        if r["mode"] == "train":
+            label = f"{g['line']} · {g['direction']}"
+        else:
+            stop_lbl = f"stop {g['stop_id']}" + (f" {g['stop']}" if g.get("stop") else "")
+            label = f"Route {g['route']} · {g['direction']} ({stop_lbl})"
+        if g.get("walk_minutes") is not None:
+            label += f" [walk {g['walk_minutes']:g}m]"
+        parts.append(f"\n{label} [{badge}]")
+        parts.append(f"  {g['advice']}")
+
+        rec = g.get("recommended")
+        tight = g.get("tight_option")
+        marked_rec = False
+        marked_tight = False
+        rows = []
+        for d in g["departures"]:
+            arr_in = f"{d['arrives_in_minutes']:g} min" if d["arrives_in_minutes"] is not None else ""
+            lv_at = _clock(d["leave_at"]) if d.get("leave_at") else "-"
+            lv_in = f"{d['leave_in_minutes']:g} min" if d.get("leave_in_minutes") is not None else "-"
+            st_text = d["status"]
+            if not marked_rec and rec is not None and d == rec:
+                st_text += " *"
+                marked_rec = True
+            elif not marked_tight and tight is not None and d == tight:
+                st_text += " ~"
+                marked_tight = True
+            flags = []
+            if not d.get("live", True):
+                flags.append("scheduled")
+            if d.get("schedule_fault"):
+                flags.append("FAULT")
+            if d.get("canceled"):
+                flags.append("CANCELED")
+            if d.get("drop_off_only"):
+                flags.append("drop-off only")
+            if d.get("delayed"):
+                flags.append("DELAYED")
+            if d.get("due"):
+                flags.append("due")
+            rows.append([d.get("destination") or "", arr_in, _clock(d.get("arrival")), lv_at, lv_in, st_text, ", ".join(flags)])
+        if rows:
+            parts.append(table(rows, ["To", "In", "Time", "Leave at", "Leave in", "Status", "Flags"]))
+        for n in g.get("notes") or []:
+            parts.append(f"  note: {n}")
+
+    if not r["recommendations"]:
+        parts.append("No matching departures.")
+
+    for a in r.get("alerts") or []:
+        ttim = " [Train Tracker affected]" if a.get("train_tracker_affected") else ""
+        parts.append(f"! [{a['scope']}] {a['headline']} ({a['impact']}){ttim}")
+
+    parts.append(_notes(r))
+    return _join(*parts)
+
+
 def fmt_json(r: Any) -> str:
     return json.dumps(r, indent=2, ensure_ascii=False)
 
@@ -217,6 +297,23 @@ def cmd_station(a: argparse.Namespace) -> tuple[dict[str, Any], Callable[[Any], 
 
 def cmd_arrivals(a: argparse.Namespace):
     return train.arrivals(a.station, line=a.line, max_results=a.max), fmt_arrivals
+
+
+def cmd_leave(a: argparse.Namespace):
+    return (
+        leave.when_to_leave(
+            a.station,
+            line=a.line,
+            bus_stop=a.bus_stop,
+            bus_route=a.bus_route,
+            to=a.to,
+            origin=a.origin,
+            walk_minutes=a.walk_minutes,
+            buffer_minutes=a.buffer_minutes,
+            include_alerts=not a.no_alerts,
+        ),
+        fmt_leave,
+    )
 
 
 def cmd_positions(a: argparse.Namespace):
@@ -427,6 +524,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("station", help="name, map id (4xxxx) or platform id (3xxxx)")
     sp.add_argument("--line")
     sp.add_argument("--max", type=int)
+
+    sp = add("leave", cmd_leave, "When should I leave right now for an 'L' train or CTA bus?")
+    sp.add_argument("station", nargs="?", help="'L' station name, map id (4xxxx) or platform id (3xxxx)")
+    sp.add_argument("--line", help="'L' line filter")
+    sp.add_argument("--bus-stop", action="append", metavar="STOP_ID", help="CTA bus stop id (repeat or comma-separate; instead of an 'L' station)")
+    sp.add_argument("--route", action="append", dest="bus_route", metavar="ROUTE", help="bus route filter (with --bus-stop)")
+    sp.add_argument("--to", help="direction or destination filter, e.g. Kimball, Loop, O'Hare, Northbound, Inner Loop")
+    sp.add_argument("--from", dest="origin", metavar="ORIGIN", help="origin LAT,LON or station name to estimate walk time (and pick nearest 'L' station)")
+    sp.add_argument("--walk", type=float, dest="walk_minutes", metavar="MINUTES", help="walking time to the stop in minutes (overrides estimated walk)")
+    sp.add_argument("--buffer", type=float, dest="buffer_minutes", metavar="MINUTES", help="platform/curb buffer in minutes (default: 2 for 'L', 1 for bus)")
+    sp.add_argument("--no-alerts", action="store_true", help="skip CTA service alerts")
 
     sp = add("positions", cmd_positions, "Live positions of every train (needs CTA_TRAIN_API_KEY).")
     sp.add_argument("--line", action="append", help="repeat or comma-separate; default all lines")

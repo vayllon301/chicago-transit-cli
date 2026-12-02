@@ -110,14 +110,26 @@ def _headline_station(alert: dict[str, Any], svcs: list[tuple[str, str]]) -> str
     return found.pop() if len(found) == 1 else None
 
 
-def affects_station(alert: dict[str, Any], station: stations.Station) -> bool:
-    """True when the alert lists the station, or lists no station but its headline names exactly
-    one station on its lines (CTA's State/Lake closure lists only the five lines)."""
+def station_scope(alert: dict[str, Any], station: stations.Station) -> str | None:
+    """Classify an alert relative to one station:
+    - 'station': lists this station, or lists no station and names only this station in its headline
+      (CTA's State/Lake closure lists only the five lines)
+    - 'other_station': explicitly lists other station(s) via ServiceType 'T' and not this station
+    - None: line- or system-level (not restricted to explicit station ids)
+    """
     svcs = _services(alert)
     station_ids = {sid for kind, sid in svcs if kind == "T"}
     if station_ids:
-        return station.map_id in station_ids
-    return _headline_station(alert, svcs) == station.map_id
+        return "station" if station.map_id in station_ids else "other_station"
+    if _headline_station(alert, svcs) == station.map_id:
+        return "station"
+    return None
+
+
+def affects_station(alert: dict[str, Any], station: stations.Station) -> bool:
+    """True when the alert lists the station, or lists no station but its headline names exactly
+    one station on its lines (CTA's State/Lake closure lists only the five lines)."""
+    return station_scope(alert, station) == "station"
 
 
 def is_elevator(alert: dict[str, Any]) -> bool:

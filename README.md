@@ -4,6 +4,7 @@ Chicago transit data for AI agents and people. `chitransit` is a command-line to
 server built on the official CTA and City of Chicago feeds:
 
 - **'L' trains:** arrivals at any station, live positions of every train, follow one train by run number
+- **When to leave:** live departure timing for an 'L' station or bus stop, combining walk time, buffer, ghost-train/cancelation filtering, backup waits and service alerts
 - **The Loop:** trains on the elevated ring by line and track, downtown subway trains, line status and downtown alerts, in one call
 - **Buses:** arrival predictions, live GPS positions, routes, directions and stops (Bus Tracker API v3)
 - **Alerts:** delays, planned work, reroutes, station closures and elevator outages
@@ -43,6 +44,9 @@ Keys travel in the query string, so chitransit never logs request URLs or puts t
 chitransit loop                                  # the Loop right now
 chitransit arrivals "Clark/Lake"                 # next trains (names are fuzzy: "clark and lake" works)
 chitransit arrivals western --line brown         # several stations share a name; pick by line
+chitransit leave "Clark/Lake" --line brown --to kimball --walk 6
+chitransit leave --from 41.881,-87.630 --line blue --to ohare
+chitransit leave --bus-stop 1850 --route 22 --walk 4
 chitransit positions --line red --line blue      # every train on those lines
 chitransit follow 412                            # one train's upcoming stops
 chitransit status                                # CTA's status line for each 'L' line
@@ -63,11 +67,12 @@ Every command takes `--json` for machine-readable output.
 
 ## MCP server
 
-`chitransit mcp` runs an MCP server on stdio with 16 read-only tools:
+`chitransit mcp` runs an MCP server on stdio with 17 read-only tools:
 
 | Tool | What it answers |
 |---|---|
 | `loop_status` | What is happening in the Loop right now? |
+| `when_to_leave` | When should I walk out the door for my next 'L' train or bus? |
 | `train_arrivals` | When is the next train at a station? |
 | `train_positions` | Where is every train (optionally near a place, or on the Loop)? |
 | `follow_train` | Where is run 412 going and when does it get there? |

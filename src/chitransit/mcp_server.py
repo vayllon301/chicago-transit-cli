@@ -9,7 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from chitransit import __version__, alerts, bus, divvy, geo, gtfs, history, loop, places, ridership, stations, train
+from chitransit import __version__, alerts, bus, divvy, geo, gtfs, history, leave, loop, places, ridership, stations, train
 from chitransit import lines as cta_lines
 from chitransit.errors import ChiTransitError
 
@@ -25,6 +25,9 @@ Chicago transit data from official CTA and City of Chicago feeds.
 - The Loop: Brown, Green, Orange, Pink and Purple trains use the elevated ring; Red and Blue
   cross downtown in subways. Inner Loop runs clockwise, Outer Loop counterclockwise.
   loop_status gives the whole picture in one call.
+- Departure timing: when_to_leave combines live train or bus arrivals, walk time (given or
+  estimated from origin), platform/curb buffer, ghost-train/cancelation filtering, backup wait
+  times, and relevant service alerts.
 - Times are ISO 8601 in America/Chicago. Ridership lags about two months. History tools only
   cover what `chitransit record` has stored on this machine.
 - Train and bus tools need CTA_TRAIN_API_KEY / CTA_BUS_API_KEY; alerts, stations, Divvy and
@@ -138,6 +141,59 @@ def loop_status() -> dict[str, Any]:
     """The Loop right now: trains on the elevated ring by line and track, downtown subway trains,
     line status, and alerts that touch downtown stations or lines. Works without a key (alerts only)."""
     return _run(loop.status)
+
+
+@server.tool(annotations=READ)
+def when_to_leave(
+    station: Annotated[
+        str | None,
+        Field(description="'L' station name, map id (4xxxx), or platform id (3xxxx). Omit with bus_stops or to pick the nearest 'L' station from origin."),
+    ] = None,
+    line: LineName = None,
+    bus_stops: Annotated[
+        list[str] | None,
+        Field(description="Up to 10 CTA bus stop ids (instead of an 'L' station)."),
+    ] = None,
+    bus_routes: Annotated[
+        list[str] | None,
+        Field(description="Bus route filter when using bus_stops, e.g. ['22'] or ['22', '36']."),
+    ] = None,
+    to: Annotated[
+        str | None,
+        Field(description="Direction or destination filter, e.g. Kimball, Loop, O'Hare, Northbound, Inner Loop."),
+    ] = None,
+    origin: Annotated[
+        str | None,
+        Field(description="'LAT,LON' or 'L' station name; estimates walk time and picks nearest 'L' station when station is omitted."),
+    ] = None,
+    walk_minutes: Annotated[
+        float | None,
+        Field(ge=0, le=180, description="Walking time to the stop in minutes (overrides estimated walk from origin)."),
+    ] = None,
+    buffer_minutes: Annotated[
+        float | None,
+        Field(ge=0, le=60, description="Platform/curb margin in minutes (default 2 for 'L', 1 for bus)."),
+    ] = None,
+    include_alerts: Annotated[
+        bool,
+        Field(description="Include active CTA alerts affecting this station, line, or bus route."),
+    ] = True,
+) -> dict[str, Any]:
+    """Answer 'when should I leave right now?' for a CTA 'L' train or bus. Combines live arrivals,
+    walk time (given or estimated from origin), platform/curb buffer, ghost-train and cancelation
+    filtering, backup wait times, and relevant service alerts."""
+    return _run(
+        leave.when_to_leave,
+        station,
+        line=line,
+        bus_stop=bus_stops,
+        bus_route=bus_routes,
+        to=to,
+        origin=origin,
+        walk_minutes=walk_minutes,
+        buffer_minutes=buffer_minutes,
+        include_alerts=include_alerts,
+    )
 
 
 @server.tool(annotations=READ)

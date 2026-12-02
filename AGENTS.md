@@ -11,6 +11,7 @@ here is public: no private notes, no keys, no personal data.
 | `src/chitransit/bus.py` | Bus Tracker v3 |
 | `src/chitransit/alerts.py` | Customer Alerts and route status |
 | `src/chitransit/loop.py` | `loop_status`: Loop trains, subways, downtown alerts |
+| `src/chitransit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains and buses |
 | `src/chitransit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
 | `src/chitransit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py` | Divvy, Data Portal, GTFS bus stops, nearby |
 | `src/chitransit/history.py` | SQLite recorder and headway/summary queries |

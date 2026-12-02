@@ -12,6 +12,7 @@ def test_predictions(http):
     http.add("/getpredictions", load("bus_predictions.json"))
     result = bus.predictions(["1850"], routes="22", top=2)
     first, second = result["predictions"]
+    assert result["feed_as_of"] == "2026-11-30T08:00:05-06:00"
     assert first["minutes"] == 0 and first["countdown"] == "DUE" and not first["delayed"]
     assert first["arrival"] == "2026-11-30T08:01:05-06:00"
     assert "load" not in first

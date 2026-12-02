@@ -29,7 +29,7 @@ _EMPTY = ("no arrival times", "no service scheduled", "no data found for paramet
 _ID = re.compile(r"^[A-Za-z0-9]{1,8}$")
 
 
-def _ids(values: list[str] | str | None, what: str) -> list[str]:
+def parse_ids(values: list[str] | str | None, what: str) -> list[str]:
     if values is None:
         return []
     if isinstance(values, str):
@@ -47,6 +47,9 @@ def _ids(values: list[str] | str | None, what: str) -> list[str]:
                     raise NotFound(f"Bus Tracker accepts at most {MAX_IDS} {what}s per request.")
                 out.append(part)
     return out
+
+
+_ids = parse_ids
 
 
 def _call(fn: str, params: dict[str, Any], ttl: float) -> tuple[dict[str, Any], list[str]]:
@@ -103,9 +106,13 @@ def predictions(stop_ids: list[str] | str, routes: list[str] | str | None = None
         params["top"] = int(top)
     body, errors = _call("getpredictions", params, LIVE_TTL)
     rows = []
+    feed_times = []
     for p in net.as_list(body.get("prd")):
         if not isinstance(p, dict):
             continue
+        ts = timeutil.parse_cta(p.get("tmstmp"))
+        if ts is not None:
+            feed_times.append(ts)
         dyn = to_int(p.get("dyn")) or 0
         if dyn in _DYN_HIDDEN:
             continue
@@ -120,6 +127,7 @@ def predictions(stop_ids: list[str] | str, routes: list[str] | str | None = None
                 "stop_id": p.get("stpid"),
                 "vehicle": p.get("vid"),
                 "arrival": timeutil.iso_cta(p.get("prdtm")),
+                **({"predicted_at": timeutil.iso_cta(p.get("tmstmp"))} if p.get("tmstmp") else {}),
                 "minutes": minutes,
                 "countdown": countdown or None,
                 "kind": "departure" if p.get("typ") == "D" else "arrival",
@@ -135,7 +143,15 @@ def predictions(stop_ids: list[str] | str, routes: list[str] | str | None = None
     if canceled:
         notes.append(f"{canceled} prediction(s) are canceled; no bus will serve the stop for them.")
     rows.sort(key=lambda r: r["arrival"] or "")
-    return {"stop_ids": stops, "routes": rts or None, "as_of": timeutil.iso(timeutil.now()), "predictions": rows, "notes": notes}
+    feed_as_of = timeutil.iso(max(feed_times)) if feed_times else None
+    return {
+        "stop_ids": stops,
+        "routes": rts or None,
+        "as_of": timeutil.iso(timeutil.now()),
+        "feed_as_of": feed_as_of,
+        "predictions": rows,
+        "notes": notes,
+    }
 
 
 def vehicles(routes: list[str] | str | None = None, vehicle_ids: list[str] | str | None = None) -> dict[str, Any]:
