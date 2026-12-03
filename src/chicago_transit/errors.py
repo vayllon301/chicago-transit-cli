@@ -32,6 +32,10 @@ class NotFound(ChicagoTransitError):
     pass
 
 
+class ConfigError(ChicagoTransitError):
+    """Invalid user configuration (config.toml or CHICAGO_TRANSIT_PLACES)."""
+
+
 class Ambiguous(ChicagoTransitError):
     def __init__(self, message: str, candidates: list[dict[str, Any]]):
         self.candidates = candidates

@@ -14,6 +14,7 @@ the live endpoint unless marked otherwise.
 | 'L' monthly averages | Data Portal `t2rn-p8d7` | none | 1 h |
 | Bus daily boardings | Data Portal `jyb9-n7fm` | none | 1 h |
 | Divvy GBFS 2.3 | `https://gbfs.lyft.com/gbfs/2.3/chi/en/{station_information,station_status}.json` | none | 1 h info, 30 s status |
+| OpenStreetMap Nominatim | `https://nominatim.openstreetmap.org/search` | none | 30 d disk cache (`geocode_cache.json`) |
 
 No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chicago-transit refuses
 redirects on requests that carry a key, since the key would travel with them, and stops reading at
@@ -95,6 +96,19 @@ Docs: <https://www.transitchicago.com/developers/alerts/>. No key.
 - Feed index: <https://gbfs.lyft.com/gbfs/2.3/chi/gbfs.json> (`gbfs.divvybikes.com` redirects to the
   1.1 feeds). `num_bikes_available` excludes scooters and includes e-bikes, so classic bikes =
   `num_bikes_available - num_ebikes_available`.
+
+## OpenStreetMap Nominatim (address lookup)
+
+Docs: <https://nominatim.org/release-docs/latest/api/Search/> and
+<https://operations.osmfoundation.org/policies/nominatim/> (read from docs 2026-12-02; not exercised
+live in automated tests).
+
+- No API key. Requests carry a project `User-Agent` (`chicago-transit/<version> (+https://github.com/vayllon301/chicago-transit-cli)`).
+- Bounded to Chicagoland + Will County (`viewbox=-88.6,42.5,-87.4,41.2`, `bounded=1`, `countrycodes=us`)
+  so street addresses and suburban venues (e.g. Joliet / Will County) resolve without matching
+  streets in other states.
+- Live requests are rate-limited to at most 1 request per second and cached on disk in
+  `data_dir()/geocode_cache.json` with a 30-day TTL.
 
 ## Not available
 

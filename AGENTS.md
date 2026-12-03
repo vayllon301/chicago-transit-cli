@@ -13,7 +13,8 @@ here is public: no private notes, no keys, no personal data.
 | `src/chicago_transit/loop.py` | `loop_status`: Loop trains, subways, downtown alerts |
 | `src/chicago_transit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains and buses |
 | `src/chicago_transit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
-| `src/chicago_transit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py` | Divvy, Data Portal, GTFS bus stops, nearby |
+| `src/chicago_transit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py`, `geocode.py` | Divvy, Data Portal, GTFS bus stops, nearby, Nominatim geocoding |
+| `src/chicago_transit/snapshot.py`, `compact.py` | Combined `commute_snapshot` and compact MCP/CLI formatters |
 | `src/chicago_transit/history.py` | SQLite recorder and headway/summary queries |
 | `src/chicago_transit/cli.py`, `mcp_server.py` | The two front ends; keep them thin |
 | `docs/DATA_SOURCES.md` | Endpoints, keys, limits, quirks, with check dates |

@@ -16,7 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from chicago_transit import config, lines, stations, timeutil, train
+from chicago_transit import config, lines, places, stations, timeutil, train
 from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 
 MIN_INTERVAL = 15.0
@@ -268,7 +268,7 @@ def headways(
     """
     start, end = _window(since, until)
     wanted = lines.get(line)
-    found, _ = stations.index().resolve(station, line=wanted.name)
+    found, _ = places.resolve_station(station, line=wanted.name)
     conn = connect(db_path, create=False)
     try:
         ok_ts, _total = _poll_times(conn, start, end, wanted)

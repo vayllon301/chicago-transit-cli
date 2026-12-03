@@ -12,7 +12,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from chicago_transit import net, stations, timeutil
+from chicago_transit import net, places, stations, timeutil
 from chicago_transit.errors import NotFound, UpstreamError
 
 PORTAL = "https://data.cityofchicago.org/resource"
@@ -73,7 +73,7 @@ def station(
     query: str, start: str | None = None, end: str | None = None, monthly: bool = False, include_rows: bool = False
 ) -> dict[str, Any]:
     """Station entries (tap-ins). Defaults to the latest 30 days (or 12 months) published."""
-    found, _ = stations.index().resolve(query)
+    found, _ = places.resolve_station(query)
     if not re.fullmatch(r"[0-9]{5}", found.map_id):  # the id comes from a synced file and goes into SoQL
         raise NotFound(f"Station id {found.map_id!r} is not a CTA map id. Run `chicago-transit sync` to refresh the station list.")
     where_station = f"station_id = '{found.map_id}'"

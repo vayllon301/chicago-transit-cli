@@ -9,19 +9,46 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from chicago_transit import __version__, alerts, bus, divvy, geo, gtfs, history, leave, loop, places, ridership, stations, train
+from chicago_transit import (
+    __version__,
+    alerts,
+    bus,
+    compact,
+    config,
+    divvy,
+    geo,
+    gtfs,
+    history,
+    leave,
+    loop,
+    places,
+    ridership,
+    snapshot,
+    stations,
+    train,
+)
 from chicago_transit import lines as cta_lines
 from chicago_transit.errors import ChicagoTransitError
 
 INSTRUCTIONS = """\
 Chicago transit data from official CTA and City of Chicago feeds.
 
-- Stations: pass names as people say them ("Clark/Lake", "Adams and Wabash", "library") or a
-  map id (4xxxx). If a name fits several stations (e.g. "Western"), the error lists candidates;
-  retry with a map_id or a line. find_station shows ids and platforms.
-- Arrivals: `minutes` follows CTA's method (arrival minus prediction time). live=false means the
-  entry comes from the timetable, not a tracked train: say it is scheduled, not that a train is
-  coming. schedule_fault=true means the scheduled departure did not happen.
+- Output: tools return compact JSON by default to save tokens; pass verbose=true for the full
+  payload.
+- Saved places & commute_snapshot: call saved_places to see configured aliases (such as "home" or
+  "work"). Saved aliases work anywhere a location or station is accepted, and commute_snapshot
+  combines next 'L' arrivals, line status, active disruptions, nearby Divvy and optional bus
+  arrivals in one call (defaulting to "home" when configured).
+- Locations & stations: pass street addresses or Chicagoland venues ("233 S Wacker Dr",
+  "Millennium Park, Chicago"), saved place aliases, 'L' station names ("Clark/Lake", "library"),
+  map ids (4xxxx), or "LAT,LON". If an 'L' station name fits several stations (e.g. "Western" or
+  "Belmont"), the error lists candidates; retry with a map_id or a line.
+- Arrivals: `min`/`minutes` follows CTA's method (arrival minus prediction time). live=false means
+  the entry comes from the timetable, not a tracked train: say it is scheduled, not that a train
+  is coming. schedule_fault=true means the scheduled departure did not happen.
+- Alerts: service_alerts classifies alerts into disruption, planned, accessibility, and info.
+  Pass disruptions_only=true (or min_severity=40) to focus on active delays, suspensions and
+  reroutes without elevator or long-term construction noise.
 - The Loop: Brown, Green, Orange, Pink and Purple trains use the elevated ring; Red and Blue
   cross downtown in subways. Inner Loop runs clockwise, Outer Loop counterclockwise.
   loop_status gives the whole picture in one call.
@@ -52,7 +79,29 @@ LineName = Annotated[
     str | None,
     Field(description="'L' line: Red, Blue, Brown, Green, Orange, Purple, Pink or Yellow."),
 ]
-Location = Annotated[str, Field(description="'LAT,LON' (e.g. '41.8857,-87.6308') or an 'L' station name or map id.")]
+Location = Annotated[
+    str,
+    Field(
+        description=(
+            "Saved place alias (e.g. 'home'), street address or Chicagoland venue "
+            "(e.g. '233 S Wacker Dr'), 'L' station name/map id, or 'LAT,LON'."
+        )
+    ),
+]
+OptionalLocation = Annotated[
+    str | None,
+    Field(
+        description=(
+            "Saved place alias (e.g. 'home'), street address or Chicagoland venue, "
+            "'L' station name/map id, or 'LAT,LON'."
+        )
+    ),
+]
+StationRef = Annotated[
+    str,
+    Field(description="Saved place alias (e.g. 'home'), station name, map id (4xxxx), or platform stop id (3xxxx)."),
+]
+VerboseFlag = Annotated[bool, Field(description="Return the full, uncompacted response payload.")]
 
 
 def _run(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -63,13 +112,62 @@ def _run(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
 
 
 @server.tool(annotations=LOCAL)
+def saved_places() -> dict[str, Any]:
+    """List user-configured favorite place aliases (e.g. 'home', 'work') from config.toml or CHICAGO_TRANSIT_PLACES."""
+
+    def go() -> dict[str, Any]:
+        entries = config.saved_places()
+        return {
+            "count": len(entries),
+            "aliases": sorted(entries),
+            "places": {name: entries[name].to_dict() for name in sorted(entries)},
+        }
+
+    return _run(go)
+
+
+@server.tool(annotations=READ)
+def commute_snapshot(
+    place: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Saved place alias (defaults to 'home' if configured), street address, venue, "
+                "'L' station name/map id, or 'LAT,LON'."
+            )
+        ),
+    ] = None,
+    include_divvy: Annotated[bool, Field(description="Include nearby Divvy bike/e-bike/dock availability.")] = True,
+    include_bus: Annotated[bool, Field(description="Include bus arrivals for configured bus_stops or nearby stops.")] = False,
+    disruptions_only: Annotated[
+        bool,
+        Field(description="Only include active disruptions (delays/suspensions/reroutes); counts hidden notices."),
+    ] = True,
+    verbose: VerboseFlag = False,
+) -> dict[str, Any]:
+    """One-call commute briefing: next 'L' trains, line status, filtered alerts, nearby Divvy and optional bus."""
+
+    def go() -> dict[str, Any]:
+        result = snapshot.commute_snapshot(
+            place,
+            include_divvy=include_divvy,
+            include_bus=include_bus,
+            disruptions_only=disruptions_only,
+        )
+        return result if verbose else compact.commute_snapshot(result)
+
+    return _run(go)
+
+
+@server.tool(annotations=LOCAL)
 def find_station(
     query: Annotated[str | None, Field(description="Station name or part of it.")] = None,
     line: LineName = None,
-    near: Annotated[str | None, Field(description="'LAT,LON' or station name to sort by distance.")] = None,
+    near: OptionalLocation = None,
     limit: Annotated[int, Field(ge=1, le=50)] = 5,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Find 'L' stations by name, line or location. Returns map ids, lines, accessibility and platforms."""
+    """Find 'L' stations by name, line or location. Returns map ids, lines, accessibility (and platforms when verbose)."""
 
     def go() -> dict[str, Any]:
         idx = stations.index()
@@ -78,33 +176,44 @@ def find_station(
             pool = idx.nearest(lat, lon, limit=200)
             code = cta_lines.get(line).code if line else None
             hits = [(s, d) for s, d in pool if not code or code in s.lines][:limit]
-            return {"stations": [{**s.to_dict(), "distance_m": round(d)} for s, d in hits]}
-        if query:
-            return {"stations": [{**s.to_dict(), "score": sc} for s, sc in idx.search(query, line=line, limit=limit)]}
-        if line:
+            result = {"stations": [{**s.to_dict(), "distance_m": round(d)} for s, d in hits]}
+        elif query:
+            result = {"stations": [{**s.to_dict(), "score": sc} for s, sc in idx.search(query, line=line, limit=limit)]}
+        elif line:
             code = cta_lines.get(line).code
-            return {"stations": [s.to_dict(with_stops=False) for s in sorted(idx.stations, key=lambda s: s.name) if code in s.lines]}
-        raise ValueError("Give a query, a line or near.")
+            result = {
+                "stations": [s.to_dict(with_stops=False) for s in sorted(idx.stations, key=lambda s: s.name) if code in s.lines]
+            }
+        else:
+            raise ValueError("Give a query, a line or near.")
+        return result if verbose else compact.find_station(result)
 
     return _run(go)
 
 
 @server.tool(annotations=READ)
 def train_arrivals(
-    station: Annotated[str, Field(description="Station name, map id (4xxxx) or platform stop id (3xxxx).")],
+    station: StationRef,
     line: LineName = None,
     max_results: Annotated[int | None, Field(ge=1, le=50)] = None,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Next 'L' trains at a station, with minutes, destination, platform and live/scheduled/delayed flags."""
-    return _run(train.arrivals, station, line=line, max_results=max_results)
+    """Next 'L' trains at a station or saved place, with minutes, destination and live/scheduled/delayed flags."""
+
+    def go() -> dict[str, Any]:
+        result = train.arrivals(station, line=line, max_results=max_results)
+        return result if verbose else compact.train_arrivals(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
 def train_positions(
     lines: Annotated[list[str] | None, Field(description="Lines to include; default all eight.")] = None,
     loop_only: Annotated[bool, Field(description="Only trains whose next stop is on the elevated Loop.")] = False,
-    near: Annotated[str | None, Field(description="'LAT,LON' or station name; keep trains within radius_m.")] = None,
+    near: OptionalLocation = None,
     radius_m: Annotated[float, Field(gt=0, le=20000)] = 1000,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Live location of every in-service 'L' train (one CTA request covers all lines)."""
 
@@ -125,22 +234,35 @@ def train_positions(
         result["trains"] = trains
         result["count"] = len(trains)
         result["count_by_line"] = {k: sum(1 for t in trains if t["line"] == k) for k in result["count_by_line"]}
-        return result
+        return result if verbose else compact.train_positions(result)
 
     return _run(go)
 
 
 @server.tool(annotations=READ)
-def follow_train(run: Annotated[str, Field(description="Run number from arrivals or positions, e.g. '412'.")]) -> dict[str, Any]:
+def follow_train(
+    run: Annotated[str, Field(description="Run number from arrivals or positions, e.g. '412'.")],
+    verbose: VerboseFlag = False,
+) -> dict[str, Any]:
     """One train's position and predicted arrival at each upcoming station."""
-    return _run(train.follow, run)
+
+    def go() -> dict[str, Any]:
+        result = train.follow(run)
+        return result if verbose else compact.follow_train(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
-def loop_status() -> dict[str, Any]:
+def loop_status(verbose: VerboseFlag = False) -> dict[str, Any]:
     """The Loop right now: trains on the elevated ring by line and track, downtown subway trains,
     line status, and alerts that touch downtown stations or lines. Works without a key (alerts only)."""
-    return _run(loop.status)
+
+    def go() -> dict[str, Any]:
+        result = loop.status()
+        return result if verbose else compact.loop_status(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
@@ -197,25 +319,53 @@ def when_to_leave(
 
 
 @server.tool(annotations=READ)
-def line_status(include_bus: bool = False) -> dict[str, Any]:
+def line_status(include_bus: bool = False, verbose: VerboseFlag = False) -> dict[str, Any]:
     """CTA's one-line status per route, e.g. 'Normal Service', 'Planned Work', 'Significant Delays'."""
-    return _run(alerts.route_status, rail_only=not include_bus)
+
+    def go() -> dict[str, Any]:
+        result = alerts.route_status(rail_only=not include_bus)
+        return result if verbose else compact.line_status(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
 def service_alerts(
     line: LineName = None,
-    station: Annotated[str | None, Field(description="Station name or map id.")] = None,
+    station: Annotated[str | None, Field(description="Saved place alias, station name, or map id.")] = None,
     bus_route: Annotated[str | None, Field(description="Bus route, e.g. '22' or 'X9'.")] = None,
     include_bus: Annotated[bool, Field(description="With no other filter, include bus alerts too.")] = False,
     elevators: Annotated[bool | None, Field(description="true: only elevator outages; false: hide them.")] = None,
+    disruptions_only: Annotated[
+        bool, Field(description="Only active service disruptions (delays, suspensions, reroutes).")
+    ] = False,
+    min_severity: Annotated[
+        int | None, Field(ge=0, le=100, description="Minimum CTA severity score (40+ is typically delays/disruptions).")
+    ] = None,
+    category: Annotated[
+        Literal["disruption", "planned", "accessibility", "info"] | None,
+        Field(description="Filter by alert severity category."),
+    ] = None,
     include_details: Annotated[bool, Field(description="Add the full alert text.")] = False,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Active CTA alerts: delays, planned work, reroutes, station closures and elevator outages."""
-    return _run(
-        alerts.alerts, line=line, station=station, bus_route=bus_route, include_bus=include_bus,
-        accessibility=elevators, detail=include_details,
-    )
+
+    def go() -> dict[str, Any]:
+        result = alerts.alerts(
+            line=line,
+            station=station,
+            bus_route=bus_route,
+            include_bus=include_bus,
+            accessibility=elevators,
+            detail=include_details,
+            disruptions_only=disruptions_only,
+            min_severity=min_severity,
+            category=category,
+        )
+        return result if verbose else compact.service_alerts(result, include_details=include_details)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
@@ -223,37 +373,54 @@ def bus_arrivals(
     stop_ids: Annotated[list[str], Field(description="Up to 10 CTA bus stop ids (find them with find_bus_stops or bus_route_info).")],
     routes: Annotated[list[str] | None, Field(description="Only these routes.")] = None,
     top: Annotated[int | None, Field(ge=1, le=50)] = None,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Predicted bus arrivals at stops, with minutes, direction, destination and delay flags."""
-    return _run(bus.predictions, stop_ids, routes=routes, top=top)
+
+    def go() -> dict[str, Any]:
+        result = bus.predictions(stop_ids, routes=routes, top=top)
+        return result if verbose else compact.bus_arrivals(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
 def bus_vehicles(
     routes: Annotated[list[str] | None, Field(description="Up to 10 routes.")] = None,
     vehicle_ids: Annotated[list[str] | None, Field(description="Up to 10 bus numbers (instead of routes).")] = None,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Live GPS position, heading and destination of buses on routes, or of specific buses."""
-    return _run(bus.vehicles, routes=routes, vehicle_ids=vehicle_ids)
+
+    def go() -> dict[str, Any]:
+        result = bus.vehicles(routes=routes, vehicle_ids=vehicle_ids)
+        return result if verbose else compact.bus_vehicles(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=READ)
 def bus_route_info(
     route: Annotated[str, Field(description="Bus route, e.g. '22'.")],
     direction: Annotated[str | None, Field(description="Give a direction to list its stops, e.g. 'Northbound'.")] = None,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """A bus route's directions, or its stops (with ids) in one direction."""
-    if direction:
-        return _run(bus.stops, route, direction)
-    return _run(bus.directions, route)
+
+    def go() -> dict[str, Any]:
+        result = bus.stops(route, direction) if direction else bus.directions(route)
+        return result if verbose else compact.bus_route_info(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=LOCAL)
 def find_bus_stops(
     query: Annotated[str | None, Field(description="Stop name, e.g. 'Michigan & Washington'.")] = None,
-    near: Annotated[str | None, Field(description="'LAT,LON' or 'L' station name.")] = None,
+    near: OptionalLocation = None,
     radius_m: Annotated[float, Field(gt=0, le=5000)] = 400,
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Search CTA bus stops by name and/or location (needs a one-time `chicago-transit sync --gtfs`)."""
 
@@ -261,7 +428,8 @@ def find_bus_stops(
         lat = lon = None
         if near:
             lat, lon, _ = places.locate(near)
-        return gtfs.find_bus_stops(query=query, lat=lat, lon=lon, radius_m=radius_m, limit=limit)
+        result = gtfs.find_bus_stops(query=query, lat=lat, lon=lon, radius_m=radius_m, limit=limit)
+        return result if verbose else compact.find_bus_stops(result)
 
     return _run(go)
 
@@ -272,12 +440,14 @@ def nearby(
     radius_m: Annotated[float, Field(gt=0, le=5000)] = 600,
     include_divvy: bool = True,
     include_bus: bool = True,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """'L' stations, Divvy bike stations (with live bikes and docks) and bus stops near a place."""
 
     def go() -> dict[str, Any]:
         lat, lon, label = places.locate(location)
-        return {"near": label, **places.nearby(lat, lon, radius_m=radius_m, include_divvy=include_divvy, include_bus=include_bus)}
+        result = {"near": label, **places.nearby(lat, lon, radius_m=radius_m, include_divvy=include_divvy, include_bus=include_bus)}
+        return result if verbose else compact.nearby(result)
 
     return _run(go)
 
@@ -287,12 +457,14 @@ def divvy_near(
     location: Location,
     radius_m: Annotated[float, Field(gt=0, le=5000)] = 500,
     limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Live Divvy availability near a place: classic bikes, e-bikes, scooters and open docks."""
 
     def go() -> dict[str, Any]:
         lat, lon, label = places.locate(location)
-        return {"near": label, **divvy.stations_near(lat, lon, radius_m=radius_m, limit=limit)}
+        result = {"near": label, **divvy.stations_near(lat, lon, radius_m=radius_m, limit=limit)}
+        return result if verbose else compact.divvy_near(result)
 
     return _run(go)
 
@@ -300,16 +472,23 @@ def divvy_near(
 @server.tool(annotations=READ)
 def ridership_history(
     kind: Literal["station", "bus_route"],
-    target: Annotated[str, Field(description="Station name/map id, or bus route.")],
+    target: Annotated[str, Field(description="Saved place alias, station name/map id, or bus route.")],
     start: Annotated[str | None, Field(description="YYYY-MM-DD; default 30 days (12 months if monthly) before end.")] = None,
     end: Annotated[str | None, Field(description="YYYY-MM-DD; default the latest published day.")] = None,
     monthly: Annotated[bool, Field(description="Stations only: monthly totals and day-type averages.")] = False,
     include_rows: Annotated[bool, Field(description="Include one row per day.")] = False,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """Historical ridership from the City of Chicago Data Portal: 'L' station entries or bus route boardings."""
-    if kind == "station":
-        return _run(ridership.station, target, start=start, end=end, monthly=monthly, include_rows=include_rows)
-    return _run(ridership.bus_route, target, start=start, end=end, include_rows=include_rows)
+
+    def go() -> dict[str, Any]:
+        if kind == "station":
+            result = ridership.station(target, start=start, end=end, monthly=monthly, include_rows=include_rows)
+        else:
+            result = ridership.bus_route(target, start=start, end=end, include_rows=include_rows)
+        return result if verbose else compact.ridership_history(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=LOCAL)
@@ -317,22 +496,34 @@ def history_summary(
     since: Annotated[str, Field(description="'90m', '24h', '7d' or an ISO time.")] = "24h",
     until: Annotated[str | None, Field(description="Same formats; default now.")] = None,
     line: LineName = None,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """From locally recorded positions: trains in service, distinct runs and delay share per line, plus
     recording outages. Needs `chicago-transit record` running on this machine."""
-    return _run(history.summary, since=since, until=until, line=line)
+
+    def go() -> dict[str, Any]:
+        result = history.summary(since=since, until=until, line=line)
+        return result if verbose else compact.history_summary(result)
+
+    return _run(go)
 
 
 @server.tool(annotations=LOCAL)
 def station_headways(
-    station: Annotated[str, Field(description="Station name or map id.")],
+    station: Annotated[str, Field(description="Saved place alias, station name, or map id.")],
     line: Annotated[str, Field(description="'L' line.")],
     since: Annotated[str, Field(description="'90m', '24h', '7d' or an ISO time.")] = "24h",
     until: Annotated[str | None, Field(description="Same formats; default now.")] = None,
+    verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
     """From locally recorded positions: time between trains passing a station per direction (median,
     p90, max, bunching, longest gaps). Needs `chicago-transit record` running on this machine."""
-    return _run(history.headways, station, line, since=since, until=until)
+
+    def go() -> dict[str, Any]:
+        result = history.headways(station, line, since=since, until=until)
+        return result if verbose else compact.station_headways(result)
+
+    return _run(go)
 
 
 def run() -> None:

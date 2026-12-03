@@ -22,7 +22,7 @@ from chicago_transit.errors import UpstreamError
 for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
-USER_AGENT = f"chicago-transit-cli/{__version__}"
+USER_AGENT = f"chicago-transit-cli/{__version__} (+https://github.com/vayllon301/chicago-transit-cli)"
 TIMEOUT = httpx.Timeout(15.0, connect=10.0)
 
 _lock = threading.Lock()

@@ -9,7 +9,7 @@ import html
 import re
 from typing import Any
 
-from chicago_transit import lines, net, stations, timeutil
+from chicago_transit import lines, net, places, stations, timeutil
 from chicago_transit.errors import UpstreamError
 
 BASE = "https://www.transitchicago.com/api/1.0"
@@ -18,6 +18,12 @@ TTL = 60.0
 
 SERVICE_TYPES = {"R": "rail line", "T": "rail station", "B": "bus route"}
 MAX_MARKUP = 20_000  # the regexes below are quadratic on hostile input; real alerts are a few thousand characters
+
+CATEGORIES: tuple[str, ...] = ("disruption", "planned", "accessibility", "info")
+DISRUPTION_MIN_SEVERITY = 40
+_ACCESSIBILITY_IMPACTS = ("elevator", "escalator", "accessibility")
+_DISRUPTION_IMPACTS = ("delay", "disruption", "suspend", "reroute", "bypass", "shuttle", "standing", "emergency")
+_PLANNED_IMPACTS = ("planned", "relocation", "boarding change", "construction", "detour", "stop change")
 
 
 def _cdata(value: Any) -> str:
@@ -48,6 +54,30 @@ def fetch_raw(active_only: bool = True) -> list[dict[str, Any]]:
     return [a for a in net.as_list(root.get("Alert")) if isinstance(a, dict)]
 
 
+def classify(alert: dict[str, Any]) -> str:
+    """Classify a CTA alert into disruption, planned, accessibility, or info.
+
+    Combines MajorAlert, SeverityScore, and Impact (with SeverityCSS as a tie-breaker) so live
+    delays/suspensions/reroutes are separated cleanly from elevator outages, planned work, and
+    long-running construction notes.
+    """
+    impact = str(alert.get("Impact") or "").strip().lower()
+    css = str(alert.get("SeverityCSS") or "").strip().lower()
+    major = str(alert.get("MajorAlert")) == "1"
+    sev_raw = str(alert.get("SeverityScore", "")).strip()
+    severity = int(sev_raw) if sev_raw.isdigit() else None
+
+    if is_elevator(alert) or any(word in impact for word in _ACCESSIBILITY_IMPACTS):
+        return "accessibility"
+    if major or (severity is not None and severity >= DISRUPTION_MIN_SEVERITY):
+        return "disruption"
+    if "planned" not in impact and any(word in impact for word in _DISRUPTION_IMPACTS):
+        return "disruption"
+    if any(word in impact for word in _PLANNED_IMPACTS) or css == "planned":
+        return "planned"
+    return "info"
+
+
 def normalize(alert: dict[str, Any], detail: bool = False) -> dict[str, Any]:
     idx = stations.index()
     services = [s for s in net.as_list((alert.get("ImpactedService") or {}).get("Service")) if isinstance(s, dict)]
@@ -70,6 +100,7 @@ def normalize(alert: dict[str, Any], detail: bool = False) -> dict[str, Any]:
             bus_routes.append(sid)
     out: dict[str, Any] = {
         "id": alert.get("AlertId"),
+        "category": classify(alert),
         "headline": alert.get("Headline"),
         "summary": alert.get("ShortDescription"),
         "impact": alert.get("Impact"),
@@ -144,13 +175,21 @@ def alerts(
     accessibility: bool | None = None,
     active_only: bool = True,
     detail: bool = False,
+    disruptions_only: bool = False,
+    min_severity: int | None = None,
+    category: str | None = None,
 ) -> dict[str, Any]:
     """Filtered alerts. With no filters: every rail alert (add include_bus for bus alerts too)."""
+    wanted_category: str | None = None
+    if category is not None:
+        wanted_category = category.strip().lower()
+        if wanted_category not in CATEGORIES:
+            raise ValueError(f"Unknown alert category {category!r}. Use one of: {', '.join(CATEGORIES)}.")
     raw = fetch_raw(active_only=active_only)
     wanted_line = lines.get(line) if line else None
     wanted_station = None
     if station:
-        wanted_station, _ = stations.index().resolve(station)
+        wanted_station, _ = places.resolve_station(station)
     selected = []
     for alert in raw:
         svcs = _services(alert)
@@ -167,7 +206,14 @@ def alerts(
             continue
         if accessibility is False and is_elevator(alert):
             continue
-        selected.append(normalize(alert, detail=detail))
+        item = normalize(alert, detail=detail)
+        if disruptions_only and item["category"] != "disruption":
+            continue
+        if wanted_category and item["category"] != wanted_category:
+            continue
+        if min_severity is not None and (item["severity"] or 0) < min_severity:
+            continue
+        selected.append(item)
     selected.sort(key=lambda a: (-(a["severity"] or 0), a["start"] or ""))
     filters = {
         k: v
@@ -177,6 +223,9 @@ def alerts(
             "bus_route": bus_route,
             "include_bus": include_bus or None,
             "accessibility": accessibility,
+            "disruptions_only": disruptions_only or None,
+            "min_severity": min_severity,
+            "category": wanted_category,
             "active_only": active_only,
         }.items()
         if v is not None

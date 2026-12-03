@@ -42,6 +42,7 @@ Keys travel in the query string, so chicago-transit never logs request URLs or p
 
 ```bash
 chicago-transit loop                                  # the Loop right now
+chicago-transit snapshot                              # commute snapshot for saved "home" (or pass a place/address/station)
 chicago-transit arrivals "Clark/Lake"                 # next trains (names are fuzzy: "clark and lake" works)
 chicago-transit arrivals western --line brown         # several stations share a name; pick by line
 chicago-transit leave "Clark/Lake" --line brown --to kimball --walk 6
@@ -50,36 +51,65 @@ chicago-transit leave --bus-stop 1850 --route 22 --walk 4
 chicago-transit positions --line red --line blue      # every train on those lines
 chicago-transit follow 412                            # one train's upcoming stops
 chicago-transit status                                # CTA's status line for each 'L' line
-chicago-transit alerts --station "Washington/Wabash"  # alerts for a station (or --line, --bus-route, --elevators)
-chicago-transit stations library                      # search stations; --near LAT,LON; --loop
+chicago-transit alerts --disruptions                  # active delays, suspensions and reroutes only
+chicago-transit alerts --station "Washington/Wabash"  # alerts for a station (or --line, --bus-route, --elevators, --category)
+chicago-transit places                                # list configured saved place aliases
+chicago-transit stations library                      # search stations; --near LAT,LON or address; --loop
 chicago-transit bus arrivals 1850 --route 22          # bus predictions at stop ids
 chicago-transit bus vehicles 22 36                    # live buses on routes
 chicago-transit bus stops 22 Northbound               # stop ids for a route and direction
 chicago-transit sync --gtfs                           # once: download CTA GTFS (~50 MB) for bus stop search
 chicago-transit bus find "Michigan & Washington"      # bus stops by name, or --near
-chicago-transit divvy "Clark/Lake"                    # Divvy near a station or LAT,LON
+chicago-transit divvy "233 S Wacker Dr"               # Divvy near an address, saved place, station or LAT,LON
 chicago-transit nearby 41.8789,-87.6359               # 'L', Divvy and bus stops around a point
 chicago-transit ridership station "Clark/Lake"        # latest 30 published days; --monthly, --from, --to
 chicago-transit ridership bus 22
 ```
 
-Every command takes `--json` for machine-readable output.
+Every command takes `--json` for full machine-readable output, or `--compact` for compact single-line JSON.
+
+## Saved places (`config.toml`)
+
+Define favorite aliases in `~/.config/chicago-transit/config.toml` (override with `CHICAGO_TRANSIT_CONFIG`, or
+pass a JSON object via `CHICAGO_TRANSIT_PLACES` for hosted deployments):
+
+```toml
+[places.home]
+address = "233 S Wacker Dr, Chicago, IL"
+station = "40380"          # CTA map_id avoids ambiguous names like "Belmont" or "Western"
+lines = ["Brown", "Orange"]
+bus_stops = ["1850"]
+bus_routes = ["22"]
+
+[places.work]
+lat = 41.8857
+lon = -87.6309
+station = "Clark/Lake"
+```
+
+Saved aliases work everywhere a location or station is accepted (`snapshot`, `arrivals`, `nearby`,
+`divvy`, `alerts --station`, etc.), and `commute_snapshot` defaults to `"home"` when configured.
+Street addresses and Chicagoland venues (including Cook and Will counties) are geocoded via
+OpenStreetMap Nominatim and cached locally for 30 days.
 
 ## MCP server
 
-`chicago-transit mcp` runs an MCP server on stdio with 17 read-only tools:
+`chicago-transit mcp` runs an MCP server on stdio with 19 read-only tools. Tools return **compact JSON**
+by default to save tokens; pass `verbose=true` to opt into the full payload.
 
 | Tool | What it answers |
 |---|---|
+| `commute_snapshot` | One-call briefing: next 'L' trains, line status, active disruptions, nearby Divvy and optional bus |
+| `saved_places` | Configured favorite place aliases (`home`, `work`, ...) |
 | `loop_status` | What is happening in the Loop right now? |
 | `when_to_leave` | When should I walk out the door for my next 'L' train or bus? |
-| `train_arrivals` | When is the next train at a station? |
+| `train_arrivals` | When is the next train at a station or saved place? |
 | `train_positions` | Where is every train (optionally near a place, or on the Loop)? |
 | `follow_train` | Where is run 412 going and when does it get there? |
 | `find_station` | Which station is "the library"? Ids, lines, platforms, accessibility |
-| `line_status`, `service_alerts` | Is the Blue Line OK? Is the elevator at Clark/Lake working? |
+| `line_status`, `service_alerts` | Is the Blue Line OK? Filter with `disruptions_only`, `min_severity`, `category` or `elevators` |
 | `bus_arrivals`, `bus_vehicles`, `bus_route_info`, `find_bus_stops` | Buses |
-| `nearby`, `divvy_near` | What is around this corner? Are there bikes? |
+| `nearby`, `divvy_near` | What is around an address, saved place, station or coordinate? Are there bikes? |
 | `ridership_history` | How busy is a station or bus route, historically? |
 | `history_summary`, `station_headways` | How did service actually run (needs the recorder) |
 

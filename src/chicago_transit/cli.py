@@ -15,6 +15,7 @@ from chicago_transit import (
     __version__,
     alerts,
     bus,
+    compact,
     config,
     divvy,
     gtfs,
@@ -24,6 +25,7 @@ from chicago_transit import (
     loop,
     places,
     ridership,
+    snapshot,
     stations,
     train,
 )
@@ -123,7 +125,9 @@ def fmt_alerts(r: dict[str, Any]) -> str:
     for a in r["alerts"]:
         scope = ", ".join(a["lines"] + [s["name"] for s in a["stations"]] + [f"bus {b}" for b in a["bus_routes"]])
         when = f"{(a['start'] or '')[:16]} → {(a['end'] or 'open-ended')[:16]}"
-        out.append(f"[{a['severity']}] {a['headline']} — {a['impact']} ({scope}) {when}")
+        cat = a.get("category") or ""
+        tag = f"{cat} {a['severity']}".strip()
+        out.append(f"[{tag}] {a['headline']} — {a['impact']} ({scope}) {when}")
         if a.get("summary"):
             out.append(f"    {a['summary']}")
         if a.get("details"):
@@ -265,8 +269,56 @@ def fmt_leave(r: dict[str, Any]) -> str:
     return _join(*parts)
 
 
+def fmt_places(r: dict[str, Any]) -> str:
+    entries = r.get("places") or {}
+    if not entries:
+        return f"No saved places configured. Add [places.<name>] to {config.config_path()}."
+    rows = []
+    for alias, p in entries.items():
+        loc = p.get("address") or (f"{p['lat']:.5f},{p['lon']:.5f}" if "lat" in p and "lon" in p else "")
+        rows.append([alias, p.get("station", ""), ", ".join(p.get("lines", [])), loc, ", ".join(p.get("bus_stops", []))])
+    return table(rows, ["Alias", "Station", "Lines", "Location", "Bus stops"])
+
+
+def fmt_snapshot(r: dict[str, Any]) -> str:
+    place = r["place"]
+    parts = [f"{place['label']}, as of {_clock(r['as_of'])}"]
+    st = r.get("station")
+    if st:
+        dist = f", {st['distance_m']} m" if st.get("distance_m") is not None else ""
+        parts.append(f"Station: {st['name']} ({', '.join(st['lines'])}{dist})")
+    if r.get("line_status"):
+        parts.append("Line status: " + ", ".join(f"{k}: {v}" for k, v in r["line_status"].items()))
+    if "arrivals" in r:
+        rows = [[a["line"], a["destination"], a["status"], _clock(a["arrival"]), a["run"]] for a in r["arrivals"]]
+        parts.append(table(rows, ["Line", "To", "When", "Time", "Run"]) if rows else "No trains predicted.")
+    if "alerts" in r:
+        if r["alerts"]:
+            parts.append(f"{len(r['alerts'])} active disruption(s):")
+            parts.extend(f"  [{a['category']} {a['severity']}] {a['headline']} ({', '.join(a['lines'])})" for a in r["alerts"])
+        hidden = r.get("notices_hidden") or 0
+        if hidden:
+            parts.append(f"({hidden} non-disruption notice(s) hidden; pass --all-alerts to show)")
+    if "divvy" in r:
+        parts.append(fmt_divvy(r["divvy"]))
+    if "bus_arrivals" in r:
+        bus_rows = [
+            [p["route"], p["direction"], p["destination"], p["stop"],
+             "DUE" if p["minutes"] == 0 else (f"{p['minutes']} min" if p["minutes"] is not None else p["countdown"])]
+            for p in r["bus_arrivals"]
+        ]
+        parts.append(table(bus_rows, ["Route", "Dir", "To", "Stop", "When"]) if bus_rows else "No buses predicted.")
+    for warning in r.get("warnings") or []:
+        parts.append(f"warning: {warning}")
+    return _join(*parts)
+
+
 def fmt_json(r: Any) -> str:
     return json.dumps(r, indent=2, ensure_ascii=False)
+
+
+def fmt_compact_json(r: Any) -> str:
+    return json.dumps(r, ensure_ascii=False, separators=(",", ":"))
 
 
 # -- commands ---------------------------------------------------------------------------------
@@ -291,7 +343,7 @@ def cmd_stations(a: argparse.Namespace) -> tuple[dict[str, Any], Callable[[Any],
 
 
 def cmd_station(a: argparse.Namespace) -> tuple[dict[str, Any], Callable[[Any], str]]:
-    station, _ = stations.index().resolve(a.station, line=a.line)
+    station, _ = places.resolve_station(a.station, line=a.line)
     return station.to_dict(), fmt_json
 
 
@@ -341,10 +393,45 @@ def cmd_status(a: argparse.Namespace):
 def cmd_alerts(a: argparse.Namespace):
     return (
         alerts.alerts(
-            line=a.line, station=a.station, bus_route=a.bus_route, include_bus=a.bus,
-            accessibility=a.elevators, active_only=not a.upcoming, detail=a.details,
+            line=a.line,
+            station=a.station,
+            bus_route=a.bus_route,
+            include_bus=a.bus,
+            accessibility=a.elevators,
+            active_only=not a.upcoming,
+            detail=a.details,
+            disruptions_only=a.disruptions,
+            min_severity=a.min_severity,
+            category=a.category,
         ),
         fmt_alerts,
+    )
+
+
+def cmd_places(a: argparse.Namespace):
+    entries = config.saved_places()
+    return (
+        {
+            "count": len(entries),
+            "aliases": sorted(entries),
+            "places": {name: entries[name].to_dict() for name in sorted(entries)},
+        },
+        fmt_places,
+    )
+
+
+def cmd_snapshot(a: argparse.Namespace):
+    return (
+        snapshot.commute_snapshot(
+            a.place,
+            include_divvy=not a.no_divvy,
+            include_bus=a.bus,
+            disruptions_only=not a.all_alerts,
+            divvy_radius_m=a.divvy_radius,
+            bus_radius_m=a.bus_radius,
+            max_arrivals=a.max,
+        ),
+        fmt_snapshot,
     )
 
 
@@ -465,9 +552,16 @@ def cmd_sync(a: argparse.Namespace):
 
 def cmd_doctor(a: argparse.Namespace):
     idx = stations.index()
+    cfg_path = config.config_path()
+    try:
+        saved_count = len(config.saved_places())
+        cfg_status = f"{saved_count} saved place(s) ({cfg_path})" if cfg_path.exists() or saved_count else f"none ({cfg_path})"
+    except ChicagoTransitError as exc:
+        cfg_status = f"error: {exc}"
     checks: dict[str, Any] = {
         "version": __version__,
         "data_dir": str(config.data_dir()),
+        "config": cfg_status,
         config.TRAIN_KEY_ENV: "set" if config.train_key() else f"missing (get one at {config.TRAIN_KEY_URL})",
         config.BUS_KEY_ENV: "set" if config.bus_key() else f"missing (get one at {config.BUS_KEY_URL})",
         "stations": f"{len(idx.by_map_id)} stations, {idx.source}",
@@ -494,6 +588,9 @@ def cmd_doctor(a: argparse.Namespace):
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON instead of a table")
+    common.add_argument(
+        "--compact", action="store_true", default=argparse.SUPPRESS, help="print compact JSON (smaller bot-friendly schema)"
+    )
 
     p = argparse.ArgumentParser(
         prog="chicago-transit",
@@ -503,25 +600,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"chicago-transit {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    def add(name: str, func: Callable, help_text: str, parent: Any = sub) -> argparse.ArgumentParser:
-        sp = parent.add_parser(name, help=help_text, description=help_text, parents=[common])
+    def add(
+        name: str, func: Callable | None, help_text: str, parent: Any = sub, aliases: tuple[str, ...] = ()
+    ) -> argparse.ArgumentParser:
+        sp = parent.add_parser(name, aliases=aliases, help=help_text, description=help_text, parents=[common])
         sp.set_defaults(func=func)
         return sp
 
     sp = add("stations", cmd_stations, "Search 'L' stations by name, list by line, near a place, or the Loop.")
     sp.add_argument("query", nargs="?")
     sp.add_argument("--line")
-    sp.add_argument("--near", help="LAT,LON or a station name")
+    sp.add_argument("--near", help="saved place, address, station name, or LAT,LON")
     sp.add_argument("--loop", action="store_true", help="only stations on the elevated Loop")
     sp.add_argument("--platforms", action="store_true", help="include platform (stop) ids")
     sp.add_argument("--limit", type=int, default=10)
 
     sp = add("station", cmd_station, "Show one station with its platforms, ids and accessibility.")
-    sp.add_argument("station")
+    sp.add_argument("station", help="saved place, station name, map id (4xxxx), or stop id (3xxxx)")
     sp.add_argument("--line")
 
     sp = add("arrivals", cmd_arrivals, "Next trains at an 'L' station (needs CTA_TRAIN_API_KEY).")
-    sp.add_argument("station", help="name, map id (4xxxx) or platform id (3xxxx)")
+    sp.add_argument("station", help="saved place, station name, map id (4xxxx), or platform id (3xxxx)")
     sp.add_argument("--line")
     sp.add_argument("--max", type=int)
 
@@ -550,14 +649,33 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("alerts", cmd_alerts, "Service alerts (no key). Defaults to all rail alerts.")
     sp.add_argument("--line")
-    sp.add_argument("--station")
+    sp.add_argument("--station", help="saved place, station name, or map id")
     sp.add_argument("--bus-route")
     sp.add_argument("--bus", action="store_true", help="include bus alerts")
     g = sp.add_mutually_exclusive_group()
     g.add_argument("--elevators", dest="elevators", action="store_const", const=True, help="only elevator outages")
     g.add_argument("--no-elevators", dest="elevators", action="store_const", const=False, help="hide elevator outages")
+    sp.add_argument("--disruptions", action="store_true", help="only active disruptions (delays, suspensions, reroutes)")
+    sp.add_argument("--min-severity", type=int, help="minimum CTA severity score (40+ is typically delays/disruptions)")
+    sp.add_argument("--category", choices=alerts.CATEGORIES, help="filter by severity category")
     sp.add_argument("--upcoming", action="store_true", help="include alerts that have not started")
     sp.add_argument("--details", action="store_true", help="include full alert text")
+
+    add("places", cmd_places, "List configured favorite places from config.toml / CHICAGO_TRANSIT_PLACES.")
+
+    sp = add(
+        "snapshot",
+        cmd_snapshot,
+        "Commute snapshot: next 'L' trains, line status, disruptions, Divvy and optional bus.",
+        aliases=("commute",),
+    )
+    sp.add_argument("place", nargs="?", help="saved place (default 'home'), address, station name, or LAT,LON")
+    sp.add_argument("--no-divvy", action="store_true", help="omit nearby Divvy availability")
+    sp.add_argument("--bus", action="store_true", help="include bus arrivals")
+    sp.add_argument("--all-alerts", action="store_true", help="show all alerts instead of disruptions only")
+    sp.add_argument("--divvy-radius", type=float, default=500)
+    sp.add_argument("--bus-radius", type=float, default=400)
+    sp.add_argument("--max", type=int, default=8, help="max 'L' arrivals")
 
     bp = add("bus", None, "CTA buses (needs CTA_BUS_API_KEY, except `bus find`).")
     bsub = bp.add_subparsers(dest="bus_command", required=True, metavar="BUS_COMMAND")
@@ -581,12 +699,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--limit", type=int, default=10)
 
     sp = add("divvy", cmd_divvy, "Divvy bikes, e-bikes and docks near a place (no key).")
-    sp.add_argument("where", help="LAT,LON or a station name")
+    sp.add_argument("where", help="saved place, street address, station name, or LAT,LON")
     sp.add_argument("--radius", type=float, default=500)
     sp.add_argument("--limit", type=int, default=10)
 
     sp = add("nearby", cmd_nearby, "'L' stations, Divvy stations and bus stops near a place.")
-    sp.add_argument("where", help="LAT,LON or a station name")
+    sp.add_argument("where", help="saved place, street address, station name, or LAT,LON")
     sp.add_argument("--radius", type=float, default=600)
     sp.add_argument("--limit", type=int, default=5)
 
@@ -634,6 +752,44 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _compact_result(func: Callable, args: argparse.Namespace, result: Any) -> Any:
+    if func is cmd_stations:
+        return compact.find_station(result)
+    if func is cmd_arrivals:
+        return compact.train_arrivals(result)
+    if func is cmd_positions:
+        return compact.train_positions(result)
+    if func is cmd_follow:
+        return compact.follow_train(result)
+    if func is cmd_loop:
+        return compact.loop_status(result)
+    if func is cmd_status:
+        return compact.line_status(result)
+    if func is cmd_alerts:
+        return compact.service_alerts(result, include_details=bool(getattr(args, "details", False)))
+    if func is cmd_bus_arrivals:
+        return compact.bus_arrivals(result)
+    if func is cmd_bus_vehicles:
+        return compact.bus_vehicles(result)
+    if func is cmd_bus_stops:
+        return compact.bus_route_info(result)
+    if func is cmd_bus_find:
+        return compact.find_bus_stops(result)
+    if func is cmd_divvy:
+        return compact.divvy_near(result)
+    if func is cmd_nearby:
+        return compact.nearby(result)
+    if func in (cmd_ridership_station, cmd_ridership_bus):
+        return compact.ridership_history(result)
+    if func is cmd_history_summary:
+        return compact.history_summary(result)
+    if func is cmd_history_headways:
+        return compact.station_headways(result)
+    if func is cmd_snapshot:
+        return compact.commute_snapshot(result)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -654,6 +810,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(_safe(f"error: {exc}"), file=sys.stderr)
         return 2
+    if getattr(args, "compact", False):
+        print(_safe(fmt_compact_json(_compact_result(func, args, result))))
+        return 0
     as_json = getattr(args, "json", False) or os.environ.get("CHICAGO_TRANSIT_JSON") == "1"
     print(_safe(fmt_json(result) if as_json else formatter(result)))
     return 0

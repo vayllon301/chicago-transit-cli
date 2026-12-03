@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from chicago_transit import config, lines, net, stations, timeutil
+from chicago_transit import config, lines, net, places, stations, timeutil
 from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 from chicago_transit.geo import to_float, to_int
 
@@ -129,9 +129,9 @@ def _notes(etas: list[dict[str, Any]]) -> list[str]:
 
 
 def arrivals(station: str, line: str | None = None, max_results: int | None = None) -> dict[str, Any]:
-    """Upcoming trains at a station (name, map id 4xxxx or platform stop id 3xxxx)."""
+    """Upcoming trains at a station (saved place, name, map id 4xxxx or platform stop id 3xxxx)."""
     idx = stations.index()
-    found, stop = idx.resolve(station, line=line)
+    found, stop = places.resolve_station(station, line=line)
     params: dict[str, Any] = {"stpid": stop.stop_id} if stop else {"mapid": found.map_id}
     wanted = lines.get(line) if line else None
     if wanted:
