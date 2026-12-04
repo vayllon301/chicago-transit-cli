@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from chicago_transit import config, divvy, geo, geocode, gtfs, lines, stations
+from chicago_transit import config, divvy, geo, geocode, gtfs, lines, metra, stations
 from chicago_transit.errors import Ambiguous, ChicagoTransitError, NotFound
 
 STATION_LOCATE_MIN_SCORE = 0.8
@@ -163,6 +163,7 @@ def nearby(
     include_divvy: bool = True,
     include_bus: bool = True,
     limit: int = 5,
+    include_metra: bool = True,
 ) -> dict[str, Any]:
     idx = stations.index()
     out: dict[str, Any] = {
@@ -189,5 +190,10 @@ def nearby(
             out["bus_stops"] = gtfs.find_bus_stops(lat=lat, lon=lon, radius_m=radius_m, limit=limit)["stops"]
         else:
             notes.append("Bus stops omitted: run `chicago-transit sync --gtfs` once to enable bus stop search.")
+    if include_metra:
+        try:
+            out["metra_stations"] = metra.stations_near(lat, lon, radius_m=radius_m, limit=limit)
+        except ChicagoTransitError as exc:
+            notes.append(f"Metra stations unavailable: {exc}")
     out["notes"] = notes
     return out

@@ -7,7 +7,7 @@ from typing import Any, Callable
 import httpx
 import pytest
 
-from chicago_transit import geocode, gtfs, net, stations
+from chicago_transit import geocode, gtfs, metra, net, stations
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TRAIN_KEY = "train-key-for-tests"
@@ -50,10 +50,12 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CHICAGO_TRANSIT_PLACES", raising=False)
     monkeypatch.setenv("CTA_TRAIN_API_KEY", TRAIN_KEY)
     monkeypatch.setenv("CTA_BUS_API_KEY", BUS_KEY)
+    monkeypatch.delenv("METRA_API_KEY", raising=False)
     monkeypatch.setattr(geocode, "MIN_INTERVAL", 0.0)
     geocode.reset_rate_limit()
     stations.reset_index()
     gtfs.reset()
+    metra.reset()
     fake = FakeHTTP()
     net.set_transport(httpx.MockTransport(fake.handler))
     yield fake
@@ -61,6 +63,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     geocode.reset_rate_limit()
     stations.reset_index()
     gtfs.reset()
+    metra.reset()
 
 
 @pytest.fixture

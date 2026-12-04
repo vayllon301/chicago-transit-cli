@@ -14,6 +14,7 @@ here is public: no private notes, no keys, no personal data.
 | `src/chicago_transit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains and buses |
 | `src/chicago_transit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
 | `src/chicago_transit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py`, `geocode.py` | Divvy, Data Portal, GTFS bus stops, nearby, Nominatim geocoding |
+| `src/chicago_transit/metra.py` | Metra: static GTFS timetable (auto-downloaded) + GTFS-Realtime delays, positions, alerts |
 | `src/chicago_transit/snapshot.py`, `compact.py` | Combined `commute_snapshot` and compact MCP/CLI formatters |
 | `src/chicago_transit/history.py` | SQLite recorder and headway/summary queries |
 | `src/chicago_transit/cli.py`, `mcp_server.py` | The two front ends; keep them thin |
@@ -58,4 +59,8 @@ Renamed from `chitransit` on 2026-12-02: that name belongs to a ChiTransit mobil
 sohammandal/chitransit. Distribution and repo `chicago-transit-cli`, import package
 `chicago_transit`, command `chicago-transit`, env prefix `CHICAGO_TRANSIT_`.
 
-Next: Metra GTFS-RT; PyPI release (`chicago-transit-cli` was free on 2026-12-02).
+Metra (2026-12-04): timetable exercised live; realtime written against GTFS-Realtime docs and
+offline fixtures only, until a `METRA_API_KEY` is available.
+
+Next: exercise Metra realtime with a key; Metra in `when_to_leave` and `commute_snapshot`; PyPI
+release (`chicago-transit-cli` was free on 2026-12-02).

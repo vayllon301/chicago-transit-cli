@@ -258,6 +258,8 @@ def nearby(result: dict[str, Any]) -> dict[str, Any]:
             {"id": b.get("stop_id"), "name": b.get("name"), "dist_m": b.get("distance_m")}
             for b in result["bus_stops"]
         ]
+    if "metra_stations" in result:
+        out["metra_stations"] = [metra_station(s) for s in result["metra_stations"]]
     if result.get("notes"):
         out["notes"] = result["notes"]
     return out
@@ -322,4 +324,81 @@ def commute_snapshot(result: dict[str, Any]) -> dict[str, Any]:
         out["bus"] = [bus_prediction(p) for p in result["bus_arrivals"]]
     if result.get("warnings"):
         out["warnings"] = result["warnings"]
+    return out
+
+
+def metra_station(item: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"id": item.get("stop_id"), "name": item.get("name"), "lines": item.get("lines", [])}
+    if item.get("distance_m") is not None:
+        out["dist_m"] = item["distance_m"]
+    return out
+
+
+def metra_stations(result: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"stations": [metra_station(s) for s in result.get("stations", [])]}
+    if result.get("near"):
+        out["near"] = result["near"]
+    if result.get("notes"):
+        out["notes"] = result["notes"]
+    return out
+
+
+def metra_departure(item: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "train": item.get("train"),
+        "line": item.get("line"),
+        "dest": item.get("destination"),
+        "sched": item.get("scheduled"),
+        "min": item.get("minutes"),
+        "live": bool(item.get("live")),
+        "status": item.get("status"),
+    }
+    if item.get("delay_minutes"):
+        out["delay"] = item["delay_minutes"]
+    for flag in ("canceled", "skipped", "flag_stop"):
+        if item.get(flag):
+            out[flag] = True
+    return out
+
+
+def metra_departures(result: dict[str, Any]) -> dict[str, Any]:
+    st = result["station"]
+    out: dict[str, Any] = {
+        "station": {"id": st["stop_id"], "name": st["name"], "lines": st["lines"]},
+        "as_of": result.get("as_of"),
+        "departures": [metra_departure(d) for d in result.get("departures", [])],
+    }
+    if result.get("notes"):
+        out["notes"] = result["notes"]
+    return out
+
+
+def metra_trains(result: dict[str, Any]) -> dict[str, Any]:
+    trains = []
+    for t in result.get("trains", []):
+        row = {k: t.get(src) for k, src in (("train", "train"), ("line", "line"), ("dest", "destination"),
+                                            ("lat", "lat"), ("lon", "lon"), ("updated", "updated"))}
+        if t.get("stop"):
+            row["stop"] = f"{t.get('stop_status') or 'near'} {t['stop']}"
+        trains.append(row)
+    out: dict[str, Any] = {"as_of": result.get("feed_time"), "trains": trains}
+    if result.get("notes"):
+        out["notes"] = result["notes"]
+    return out
+
+
+def metra_alerts(result: dict[str, Any], *, include_details: bool = False) -> dict[str, Any]:
+    rows = []
+    for a in result.get("alerts", []):
+        row = {"id": a.get("id"), "effect": a.get("effect"), "headline": a.get("headline"),
+               "lines": a.get("lines", []), "stations": a.get("stations", [])}
+        if not a.get("active"):
+            row["upcoming"] = True
+        if include_details:
+            row["details"] = a.get("description")
+            row["url"] = a.get("url")
+        rows.append(row)
+    out: dict[str, Any] = {"count": len(rows), "alerts": rows}
+    if result.get("notes"):
+        out["notes"] = result["notes"]
     return out

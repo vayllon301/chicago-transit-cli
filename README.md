@@ -33,10 +33,12 @@ Or run it without installing: `uvx --from git+https://github.com/vayllon301/chic
 |---|---|---|
 | 'L' arrivals, positions, follow, `loop` trains, `record` | `CTA_TRAIN_API_KEY` | [Train Tracker API](https://www.transitchicago.com/developers/traintrackerapply/) (free) |
 | Bus arrivals, vehicles, routes, stops | `CTA_BUS_API_KEY` | [Bus Tracker API](https://www.transitchicago.com/developers/bustracker/) (free, sign in at ctabustracker.com) |
-| Alerts, line status, stations, Divvy, ridership, GTFS bus stop search | none | |
+| Live Metra delays, cancellations, train positions, alerts | `METRA_API_KEY` | [Metra GTFS-Realtime](https://metra.com/developers) (free, accept Metra's license) |
+| Alerts, line status, stations, Divvy, ridership, GTFS bus stop search, Metra timetable | none | |
 
-Set them as environment variables (see `.env.example`). Each key allows 100,000 requests a day.
-Keys travel in the query string, so chicago-transit never logs request URLs or puts them in errors.
+Set them as environment variables (see `.env.example`). Each CTA key allows 100,000 requests a day.
+CTA keys travel in the query string, so chicago-transit never logs request URLs or puts them in errors;
+the Metra key is sent as a bearer token.
 
 ## Command line
 
@@ -61,9 +63,15 @@ chicago-transit bus stops 22 Northbound               # stop ids for a route and
 chicago-transit sync --gtfs                           # once: download CTA GTFS (~50 MB) for bus stop search
 chicago-transit bus find "Michigan & Washington"      # bus stops by name, or --near
 chicago-transit divvy "233 S Wacker Dr"               # Divvy near an address, saved place, station or LAT,LON
-chicago-transit nearby 41.8789,-87.6359               # 'L', Divvy and bus stops around a point
+chicago-transit nearby 41.8789,-87.6359               # 'L', Metra, Divvy and bus stops around a point
 chicago-transit ridership station "Clark/Lake"        # latest 30 published days; --monthly, --from, --to
 chicago-transit ridership bus 22
+chicago-transit metra dep "Union Station" --to Aurora # next Metra trains; timetable, live with METRA_API_KEY
+chicago-transit metra dep Ogilvie --line UP-N         # filter by line (BNSF, UP-N, UP-NW, UP-W, MD-N, MD-W, ME, RI, SWS, NCS, HC)
+chicago-transit metra dep Naperville --to inbound     # toward downtown (or outbound)
+chicago-transit metra stations --near "Clark/Lake"    # Metra stations near a place, or by name/line
+chicago-transit metra trains --line BNSF              # live Metra positions (needs METRA_API_KEY)
+chicago-transit metra alerts --line ME                # Metra alerts (needs METRA_API_KEY)
 ```
 
 Every command takes `--json` for full machine-readable output, or `--compact` for compact single-line JSON.
@@ -94,7 +102,7 @@ OpenStreetMap Nominatim and cached locally for 30 days.
 
 ## MCP server
 
-`chicago-transit mcp` runs an MCP server on stdio with 19 read-only tools. Tools return **compact JSON**
+`chicago-transit mcp` runs an MCP server on stdio with 23 read-only tools. Tools return **compact JSON**
 by default to save tokens; pass `verbose=true` to opt into the full payload.
 
 | Tool | What it answers |
@@ -112,6 +120,9 @@ by default to save tokens; pass `verbose=true` to opt into the full payload.
 | `nearby`, `divvy_near` | What is around an address, saved place, station or coordinate? Are there bikes? |
 | `ridership_history` | How busy is a station or bus route, historically? |
 | `history_summary`, `station_headways` | How did service actually run (needs the recorder) |
+| `metra_departures` | When is the next Metra train from Union Station to Aurora? (timetable; live with `METRA_API_KEY`) |
+| `find_metra_station` | Which Metra stations are near here, or on the UP-N? Stop ids, lines, fare zones |
+| `metra_trains`, `metra_alerts` | Where are Metra trains right now, and what is disrupted? (needs `METRA_API_KEY`) |
 
 Claude Code:
 
@@ -197,8 +208,9 @@ Data lives in `$CHICAGO_TRANSIT_HOME`, else `$XDG_DATA_HOME/chicago-transit` or 
 ## Data sources
 
 See [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) for every endpoint, its key, limits and quirks.
-This project is not affiliated with the CTA, Divvy, Lyft or the City of Chicago. Use of CTA data
-is subject to the [CTA developer terms](https://www.transitchicago.com/developers/terms/).
+This project is not affiliated with the CTA, Metra, Divvy, Lyft or the City of Chicago. Use of CTA data
+is subject to the [CTA developer terms](https://www.transitchicago.com/developers/terms/); Metra
+realtime data to the license you accept when requesting a key at https://metra.com/developers.
 
 ## Development
 

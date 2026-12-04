@@ -31,7 +31,7 @@ _transport: httpx.BaseTransport | None = None
 _cache: dict[str, tuple[float, Any, int]] = {}
 _CACHE_MAX = 512
 _CACHE_MAX_BYTES = 32 * 1024 * 1024  # of response bodies; the parsed copies are several times larger
-MAX_JSON_BYTES = 32 * 1024 * 1024  # the largest feed (a full ridership history) is a few MB
+MAX_JSON_BYTES = 32 * 1024 * 1024  # any single response; the largest feed (a full ridership history) is a few MB
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024  # the GTFS zip is about 51 MB
 
 
@@ -69,12 +69,18 @@ def _cache_key(url: str, params: dict[str, Any] | None) -> str:
     return url + "?" + "&".join(f"{k}={v}" for k, v in items)
 
 
-def _request(url: str, params: dict[str, Any] | None, service: str) -> bytes:
-    # A redirect is followed with the same query string, so a keyed request never follows one.
-    follow = "key" not in (params or {})
+SECRET_PARAMS = ("key", "api_token")
+
+
+def _request(
+    url: str, params: dict[str, Any] | None, service: str, headers: dict[str, str] | None = None
+) -> bytes:
+    # A redirect is followed with the same query string and headers, so a request that carries a
+    # key (in the query string or an Authorization header) never follows one.
+    keyed = any(name in (params or {}) for name in SECRET_PARAMS) or "Authorization" in (headers or {})
     body = bytearray()
     try:
-        with _get_client().stream("GET", url, params=params, follow_redirects=follow) as response:
+        with _get_client().stream("GET", url, params=params, headers=headers, follow_redirects=not keyed) as response:
             if response.status_code >= 300:
                 raise UpstreamError(service, f"HTTP {response.status_code}")
             for chunk in response.iter_bytes(1 << 16):
@@ -102,16 +108,44 @@ def get_json(url: str, params: dict[str, Any] | None = None, *, ttl: float = 0, 
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise UpstreamError(service, "response was not valid JSON") from None
     if ttl > 0:
-        with _lock:
-            _cache.pop(key, None)
-            if _cache_full(len(body)):
-                now = time.monotonic()
-                for stale in [k for k, entry in _cache.items() if entry[0] <= now]:
-                    del _cache[stale]
-                if _cache_full(len(body)):
-                    _cache.clear()
-            _cache[key] = (time.monotonic() + ttl, data, len(body))
+        _store(key, data, len(body), ttl)
     return data
+
+
+def get_bytes(
+    url: str,
+    params: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    ttl: float = 0,
+    service: str,
+) -> bytes:
+    """GET a binary document (e.g. GTFS-Realtime protobuf), served from cache when fresh.
+
+    The cache key leaves out headers, so never use it for responses that differ per caller.
+    """
+    key = "bytes:" + _cache_key(url, params)
+    if ttl > 0:
+        with _lock:
+            hit = _cache.get(key)
+            if hit and hit[0] > time.monotonic():
+                return hit[1]
+    body = _request(url, params, service, headers)
+    if ttl > 0:
+        _store(key, body, len(body), ttl)
+    return body
+
+
+def _store(key: str, value: Any, size: int, ttl: float) -> None:
+    with _lock:
+        _cache.pop(key, None)
+        if _cache_full(size):
+            now = time.monotonic()
+            for stale in [k for k, entry in _cache.items() if entry[0] <= now]:
+                del _cache[stale]
+            if _cache_full(size):
+                _cache.clear()
+        _cache[key] = (time.monotonic() + ttl, value, size)
 
 
 def _cache_full(incoming: int) -> bool:

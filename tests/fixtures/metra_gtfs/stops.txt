@@ -1,0 +1,10 @@
+stop_id, stop_name, stop_desc, stop_lat, stop_lon, zone_id, stop_url, wheelchair_boarding
+CUS, Chicago Union Station, ,41.8788889,-87.6388889,1, https://metrarail.com/maps-schedules/system-map,1
+OTC, Chicago OTC, ,41.8822222,-87.6405556,1, https://metrarail.com/maps-schedules/system-map,1
+BNWESTERN, Western Avenue, ,41.8577778,-87.6852778,2, https://metrarail.com/maps-schedules/train-lines/BNSF/stations/BNWESTERN,0
+WESTERNAVE, Western Ave, ,41.8891667,-87.6880556,2, https://metrarail.com/maps-schedules/train-lines/MD-N/stations/WESTERNAVE,1
+WESTSPRING, Western Springs, ,41.8088889,-87.9011111,3, https://metrarail.com/maps-schedules/train-lines/BNSF/stations/WESTSPRING,1
+NAPERVILLE, Naperville, ,41.7794444,-88.1452778,4, https://metrarail.com/maps-schedules/train-lines/BNSF/stations/NAPERVILLE,1
+AURORA, Aurora, ,41.7611111,-88.3086111,4, https://metrarail.com/maps-schedules/train-lines/BNSF/stations/AURORA,1
+CLYBOURN, Clybourn, ,41.9166667,-87.6683333,2, https://metrarail.com/maps-schedules/train-lines/UP-N/stations/CLYBOURN,1
+EVANSTON, Evanston Davis St., ,42.0469444,-87.6836111,3, https://metrarail.com/maps-schedules/train-lines/UP-N/stations/EVANSTON,1

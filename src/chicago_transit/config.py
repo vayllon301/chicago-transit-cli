@@ -21,12 +21,14 @@ from chicago_transit.errors import ConfigError
 
 TRAIN_KEY_ENV = "CTA_TRAIN_API_KEY"
 BUS_KEY_ENV = "CTA_BUS_API_KEY"
+METRA_KEY_ENV = "METRA_API_KEY"
 HOME_ENV = "CHICAGO_TRANSIT_HOME"
 CONFIG_ENV = "CHICAGO_TRANSIT_CONFIG"
 PLACES_ENV = "CHICAGO_TRANSIT_PLACES"
 
 TRAIN_KEY_URL = "https://www.transitchicago.com/developers/traintrackerapply/"
 BUS_KEY_URL = "https://www.transitchicago.com/developers/bustracker/"
+METRA_KEY_URL = "https://metra.com/developers"
 
 
 def _env(name: str) -> str | None:
@@ -40,6 +42,10 @@ def train_key() -> str | None:
 
 def bus_key() -> str | None:
     return _env(BUS_KEY_ENV)
+
+
+def metra_key() -> str | None:
+    return _env(METRA_KEY_ENV)
 
 
 def data_dir() -> Path:

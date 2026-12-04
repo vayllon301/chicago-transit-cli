@@ -1,0 +1,4 @@
+route_id, route_short_name, route_long_name, route_desc, agency_id, route_type, route_color, route_text_color, route_url
+BNSF, BNSF, Burlington Northern, , METRA, 2, 29C233, 000000, https://metrarail.com/maps-schedules/train-lines/BNSF
+UP-N, UP-N, Union Pacific North, , METRA, 2, 0D5C3A, FFFFFF, https://metrarail.com/maps-schedules/train-lines/UP-N
+MD-N, MD-N, Milwaukee North, , METRA, 2, CC5500, FFFFFF, https://metrarail.com/maps-schedules/train-lines/MD-N

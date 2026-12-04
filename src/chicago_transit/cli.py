@@ -23,6 +23,7 @@ from chicago_transit import (
     leave,
     lines,
     loop,
+    metra,
     places,
     ridership,
     snapshot,
@@ -174,8 +175,48 @@ def fmt_nearby(r: dict[str, Any]) -> str:
         parts.append(fmt_divvy(r["divvy"]))
     if r.get("bus_stops"):
         parts.append(table([[b["stop_id"], b["name"], b.get("distance_m", "")] for b in r["bus_stops"]], ["Bus stop", "Name", "m"]))
+    if r.get("metra_stations"):
+        parts.append(fmt_metra_station_rows(r["metra_stations"]))
     parts.append(_notes(r))
     return _join(*parts)
+
+
+def fmt_metra_station_rows(rows: list[dict[str, Any]]) -> str:
+    return table(
+        [[s["stop_id"], s["name"], ", ".join(s["lines"]), s["zone"], s.get("distance_m", "")] for s in rows],
+        ["Metra stop", "Name", "Lines", "Zone", "m"],
+    )
+
+
+def fmt_metra_departures(r: dict[str, Any]) -> str:
+    st = r["station"]
+    head = f"{st['name']} (Metra {', '.join(st['lines'])}), as of {_clock(r['as_of'])}"
+    rows = []
+    for d in r["departures"]:
+        when = "" if d["minutes"] is None else ("now" if d["minutes"] == 0 else f"{d['minutes']} min")
+        flags = []
+        if d.get("flag_stop"):
+            flags.append("flag stop")
+        rows.append([d["train"] or "", d["line"], d["destination"], _clock(d["scheduled"]), _clock(d["expected"]) if d["expected"] else "",
+                     when, d["status"], ", ".join(flags)])
+    body = table(rows, ["Train", "Line", "To", "Sched", "Expected", "In", "Status", ""]) if rows else ""
+    return _join(head, body, _notes(r))
+
+
+def fmt_metra_trains(r: dict[str, Any]) -> str:
+    rows = [[t["train"] or "", t["line"] or "", t["destination"] or "", f"{t['lat']:.5f},{t['lon']:.5f}",
+             f"{t['stop_status']} {t['stop']}" if t.get("stop") else "", _clock(t["updated"])] for t in r["trains"]]
+    return _join(table(rows, ["Train", "Line", "To", "Position", "Next", "Updated"]) if rows else "No Metra trains reporting.", _notes(r))
+
+
+def fmt_metra_alerts(r: dict[str, Any], details: bool = False) -> str:
+    parts = []
+    for a in r["alerts"]:
+        scope = ", ".join(a["lines"] + a["stations"]) or "system"
+        parts.append(f"[{a.get('effect') or 'NOTICE'}] {a['headline']} ({scope})" + ("" if a["active"] else " [upcoming]"))
+        if details and a.get("description"):
+            parts.append("  " + a["description"])
+    return _join("\n".join(parts) if parts else "No Metra alerts.", _notes(r))
 
 
 def fmt_ridership(r: dict[str, Any]) -> str:
@@ -474,6 +515,29 @@ def _stop_direction(description: str | None) -> str:
     return parts[1] if len(parts) > 1 else ""
 
 
+def cmd_metra_departures(a: argparse.Namespace):
+    return metra.departures(a.station, line=a.line, to=a.to, limit=a.max, window_minutes=a.window), fmt_metra_departures
+
+
+def cmd_metra_trains(a: argparse.Namespace):
+    return metra.trains(a.line), fmt_metra_trains
+
+
+def cmd_metra_alerts(a: argparse.Namespace):
+    return metra.alerts(line=a.line, station=a.station, include_upcoming=a.upcoming), lambda r: fmt_metra_alerts(r, a.details)
+
+
+def cmd_metra_stations(a: argparse.Namespace):
+    lat = lon = None
+    label = None
+    if a.near:
+        lat, lon, label = places.locate(a.near)
+    result = metra.find_stations(query=a.query, lat=lat, lon=lon, line=a.line, radius_m=a.radius, limit=a.limit)
+    if label:
+        result["near"] = label
+    return result, lambda r: _join(fmt_metra_station_rows(r["stations"]) if r["stations"] else "No Metra stations match.", _notes(r))
+
+
 def cmd_divvy(a: argparse.Namespace):
     lat, lon, label = places.locate(a.where)
     result = divvy.stations_near(lat, lon, radius_m=a.radius, limit=a.limit)
@@ -544,8 +608,10 @@ def cmd_history_headways(a: argparse.Namespace):
 
 def cmd_sync(a: argparse.Namespace):
     result: dict[str, Any] = {}
-    if a.stations or not a.gtfs:
+    if a.stations or not (a.gtfs or a.metra):
         result["stations"] = stations.sync()
+    if a.metra:
+        result["metra"] = metra.sync()
     if a.gtfs:
         print("Downloading the CTA GTFS feed (about 50 MB)...", file=sys.stderr)
         result["gtfs"] = gtfs.sync()
@@ -568,6 +634,8 @@ def cmd_doctor(a: argparse.Namespace):
         config.BUS_KEY_ENV: "set" if config.bus_key() else f"missing (get one at {config.BUS_KEY_URL})",
         "stations": f"{len(idx.by_map_id)} stations, {idx.source}",
         "gtfs_bus_stops": "synced" if gtfs.available() else "not synced (chicago-transit sync --gtfs)",
+        config.METRA_KEY_ENV: "set" if config.metra_key() else f"missing: Metra timetable only (get one at {config.METRA_KEY_URL})",
+        "metra_schedule": f"synced {metra._meta().get('synced_at')}" if metra.available() else "not downloaded yet (fetched on first use)",
         "history_db": str(config.history_db_path()) if config.history_db_path().exists() else "none yet (chicago-transit record)",
     }
     probes: list[tuple[str, Callable[[], Any]]] = [("alerts_api", lambda: alerts.route_status())]
@@ -575,6 +643,9 @@ def cmd_doctor(a: argparse.Namespace):
         probes.append(("train_tracker", lambda: train.positions("red")))
     if config.bus_key():
         probes.append(("bus_tracker", lambda: bus.directions("22")))
+    probes.append(("metra_schedule_feed", lambda: metra.ensure_static()))
+    if config.metra_key():
+        probes.append(("metra_realtime", lambda: metra._feed("tripupdates")))
     for name, probe in probes:
         try:
             probe()
@@ -596,7 +667,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = argparse.ArgumentParser(
         prog="chicago-transit",
-        description="Chicago transit data for people and agents: CTA 'L', the Loop, buses, alerts, Divvy, ridership.",
+        description="Chicago transit data for people and agents: CTA 'L', the Loop, buses, Metra, alerts, Divvy, ridership.",
         parents=[common],
     )
     p.add_argument("--version", action="version", version=f"chicago-transit {__version__}")
@@ -710,6 +781,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--radius", type=float, default=600)
     sp.add_argument("--limit", type=int, default=5)
 
+    mp = add("metra", None, "Metra commuter rail: timetable (no key) plus live data with METRA_API_KEY.")
+    msub = mp.add_subparsers(dest="metra_command", required=True, metavar="METRA_COMMAND")
+    sp = add("departures", cmd_metra_departures, "Next trains from a Metra station.", msub, aliases=("dep",))
+    sp.add_argument("station", help="Metra station name or stop id (Union Station, Ogilvie, Naperville, CUS, OTC)")
+    sp.add_argument("--line", help="BNSF, UP-N, UP-NW, UP-W, MD-N, MD-W, ME, RI, SWS, NCS, HC")
+    sp.add_argument("--to", help="destination station, or inbound/outbound")
+    sp.add_argument("--max", type=int, default=8)
+    sp.add_argument("--window", type=int, default=240, help="minutes ahead to look (default 240)")
+    sp = add("trains", cmd_metra_trains, "Live Metra train positions (needs METRA_API_KEY).", msub)
+    sp.add_argument("--line")
+    sp = add("alerts", cmd_metra_alerts, "Metra service alerts (needs METRA_API_KEY).", msub)
+    sp.add_argument("--line")
+    sp.add_argument("--station")
+    sp.add_argument("--upcoming", action="store_true", help="include alerts that have not started")
+    sp.add_argument("--details", action="store_true", help="include full alert text")
+    sp = add("stations", cmd_metra_stations, "Search Metra stations by name, line, or location.", msub)
+    sp.add_argument("query", nargs="?")
+    sp.add_argument("--near", help="saved place, street address, station name, or LAT,LON")
+    sp.add_argument("--line")
+    sp.add_argument("--radius", type=float, default=3000)
+    sp.add_argument("--limit", type=int, default=10)
+
     rp = add("ridership", None, "Historical ridership from the Chicago Data Portal (no key).")
     rsub = rp.add_subparsers(dest="ridership_command", required=True, metavar="KIND")
     sp = add("station", cmd_ridership_station, "Entries at an 'L' station.", rsub)
@@ -748,6 +841,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("sync", cmd_sync, "Refresh the 'L' station list (default) or download GTFS bus stops.")
     sp.add_argument("--stations", action="store_true")
     sp.add_argument("--gtfs", action="store_true")
+    sp.add_argument("--metra", action="store_true", help="download Metra's schedule (about 400 KB; also done on first use)")
 
     add("doctor", cmd_doctor, "Check keys, data and connectivity.")
     add("mcp", None, "Run the MCP server on stdio.")
@@ -781,6 +875,14 @@ def _compact_result(func: Callable, args: argparse.Namespace, result: Any) -> An
         return compact.divvy_near(result)
     if func is cmd_nearby:
         return compact.nearby(result)
+    if func is cmd_metra_departures:
+        return compact.metra_departures(result)
+    if func is cmd_metra_trains:
+        return compact.metra_trains(result)
+    if func is cmd_metra_alerts:
+        return compact.metra_alerts(result, include_details=bool(getattr(args, "details", False)))
+    if func is cmd_metra_stations:
+        return compact.metra_stations(result)
     if func in (cmd_ridership_station, cmd_ridership_bus):
         return compact.ridership_history(result)
     if func is cmd_history_summary:

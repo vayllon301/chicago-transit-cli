@@ -1,0 +1,789 @@
+"""Metra commuter rail: stations and timetable from Metra's static GTFS; live delays,
+cancellations, train positions and alerts from Metra's GTFS-Realtime feeds.
+
+Static schedule: https://schedules.metrarail.com/gtfs/schedule.zip, no key, about 400 KB
+(checked 2026-12-04). It is downloaded on first use and refreshed once a day.
+Realtime: https://gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}, protobuf,
+needs METRA_API_KEY (sent as a bearer token; every endpoint answers 403 without one).
+Per Metra, a trip that should be running but has no trip update is running on schedule.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import shutil
+import threading
+import zipfile
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
+from pathlib import Path
+from typing import Any, Callable
+
+from google.protobuf.message import DecodeError
+from google.transit import gtfs_realtime_pb2 as rt
+
+from chicago_transit import config, geo, net, timeutil
+from chicago_transit.errors import Ambiguous, ChicagoTransitError, MissingAPIKey, NotFound, UpstreamError
+
+STATIC_URL = "https://schedules.metrarail.com/gtfs/schedule.zip"
+RT_BASE = "https://gtfspublic.metrarr.com/gtfs/public/"
+SERVICE = "Metra GTFS"
+RT_SERVICE = "Metra GTFS-Realtime"
+KEEP = ("stops.txt", "routes.txt", "trips.txt", "stop_times.txt", "calendar.txt", "calendar_dates.txt")
+MAX_MEMBER_BYTES = 64 * 1024 * 1024  # stop_times.txt is about 5 MB; a bounded read stops a zip bomb
+STATIC_MAX_AGE = timedelta(hours=24)
+RT_TTL = 30.0  # Metra's feeds refresh about every 30 s; polling faster only spends quota
+
+INBOUND = 1  # direction_id 1 is toward downtown Chicago (every Union Station/OTC/Millennium/LaSalle trip)
+
+# Common names for the four downtown terminals and stations whose GTFS names are awkward.
+STATION_ALIASES = {
+    "union station": "CUS",
+    "union": "CUS",
+    "chicago union station": "CUS",
+    "cus": "CUS",
+    "ogilvie": "OTC",
+    "ogilvie transportation center": "OTC",
+    "ogilvie station": "OTC",
+    "otc": "OTC",
+    "chicago otc": "OTC",
+    "lasalle": "LSS",
+    "la salle": "LSS",
+    "lasalle street": "LSS",
+    "la salle street": "LSS",
+    "millennium": "MILLENNIUM",
+    "millennium station": "MILLENNIUM",
+    "randolph": "MILLENNIUM",
+    "van buren": "VANBUREN",
+    "ohare": "OHARE",
+}
+
+LINE_ALIASES = {
+    "bnsf": "BNSF",
+    "burlington": "BNSF",
+    "burlingtonnorthern": "BNSF",
+    "hc": "HC",
+    "heritage": "HC",
+    "heritagecorridor": "HC",
+    "mdn": "MD-N",
+    "milwaukeenorth": "MD-N",
+    "milwaukeedistrictnorth": "MD-N",
+    "mdw": "MD-W",
+    "milwaukeewest": "MD-W",
+    "milwaukeedistrictwest": "MD-W",
+    "me": "ME",
+    "electric": "ME",
+    "metraelectric": "ME",
+    "ncs": "NCS",
+    "northcentral": "NCS",
+    "northcentralservice": "NCS",
+    "ri": "RI",
+    "rockisland": "RI",
+    "sws": "SWS",
+    "southwest": "SWS",
+    "southwestservice": "SWS",
+    "upn": "UP-N",
+    "upnorth": "UP-N",
+    "upnorthwest": "UP-NW",
+    "upwest": "UP-W",
+    "mdnorth": "MD-N",
+    "mdwest": "MD-W",
+    "unionpacificnorth": "UP-N",
+    "upnw": "UP-NW",
+    "unionpacificnorthwest": "UP-NW",
+    "upw": "UP-W",
+    "unionpacificwest": "UP-W",
+}
+
+_STOP_STATUS = {0: "arriving at", 1: "stopped at", 2: "heading to"}
+
+
+# -- static schedule --------------------------------------------------------------------------
+
+
+def metra_dir() -> Path:
+    return config.data_dir() / "metra"
+
+
+def available() -> bool:
+    return all((metra_dir() / name).exists() for name in KEEP)
+
+
+def _meta() -> dict[str, Any]:
+    try:
+        meta = json.loads((metra_dir() / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def sync() -> dict[str, Any]:
+    """Download Metra's static GTFS and keep only the tables this module reads."""
+    target = metra_dir()
+    zip_path = config.data_dir() / "metra_schedule.zip"
+    staging = config.data_dir() / "metra.partial"
+    headers = net.download(STATIC_URL, zip_path, service=SERVICE)
+    try:
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        with zipfile.ZipFile(zip_path) as zf:
+            names = {Path(n).name: n for n in zf.namelist()}
+            missing = [n for n in KEEP if n not in names]
+            if missing:
+                raise UpstreamError(SERVICE, f"the schedule zip has no {', '.join(missing)}")
+            for name in KEEP:
+                with zf.open(names[name]) as member:
+                    data = member.read(MAX_MEMBER_BYTES + 1)
+                if len(data) > MAX_MEMBER_BYTES:
+                    raise UpstreamError(SERVICE, f"{name} in the schedule zip is too large")
+                (staging / name).write_bytes(data)
+        meta = {
+            "source": STATIC_URL,
+            "last_modified": headers.get("last-modified"),
+            "synced_at": timeutil.iso(timeutil.now()),
+        }
+        (staging / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        _check_tables(staging)
+        shutil.rmtree(target, ignore_errors=True)
+        staging.replace(target)
+    except zipfile.BadZipFile:
+        raise UpstreamError(SERVICE, "the schedule download was not a zip file") from None
+    finally:
+        zip_path.unlink(missing_ok=True)
+        shutil.rmtree(staging, ignore_errors=True)
+    reset()
+    idx = index()
+    return {"path": str(target), **meta, "stations": len(idx.stops), "trips": len(idx.trips)}
+
+
+def _check_tables(folder: Path) -> None:
+    """Refuse a schedule that would not parse, before it replaces a working copy."""
+    _Index.load(folder)
+
+
+RETRY_AFTER = timedelta(minutes=10)
+_last_failure: datetime | None = None
+
+
+def ensure_static() -> list[str]:
+    """Make sure a schedule is on disk, refreshing it when older than a day. Returns notes."""
+    global _last_failure
+    meta = _meta() if available() else {}
+    try:
+        synced = timeutil.parse_when(meta["synced_at"]) if isinstance(meta.get("synced_at"), str) else None
+    except ValueError:
+        synced = None
+    now = timeutil.now()
+    if available() and synced is not None and now - synced < STATIC_MAX_AGE:
+        return []
+    stale_note = [f"Could not refresh Metra's schedule; using the copy from {meta.get('synced_at', 'an unknown date')}."]
+    if available() and _last_failure is not None and now - _last_failure < RETRY_AFTER:
+        return stale_note
+    try:
+        sync()
+        _last_failure = None
+        return []
+    except (ChicagoTransitError, OSError) as exc:
+        _last_failure = now
+        if not available():
+            raise UpstreamError(SERVICE, f"could not download Metra's schedule ({exc})") from None
+        return stale_note
+
+
+def _secs(value: str) -> int | None:
+    parts = value.strip().split(":")
+    if len(parts) != 3:
+        return None
+    try:
+        h, m, s = (int(p) for p in parts)
+    except ValueError:
+        return None
+    if not (0 <= h < 48 and 0 <= m < 60 and 0 <= s < 61):
+        return None
+    return h * 3600 + m * 60 + s
+
+
+def _int(value: str, default: int = 0) -> int:
+    try:
+        return int(value.strip())
+    except (ValueError, AttributeError):
+        return default
+
+
+def _read(folder: Path, name: str) -> list[dict[str, str]]:
+    text = (folder / name).read_text(encoding="utf-8-sig")
+    rows = csv.DictReader(io.StringIO(text), skipinitialspace=True)
+    return [{(k or "").strip(): (v or "").strip() for k, v in row.items()} for row in rows]
+
+
+def _norm(text: str) -> str:
+    text = text.casefold().replace("&", " and ").replace("'", "")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    text = re.sub(r"\b(station|stn)\b", " ", text)
+    text = re.sub(r"\bst\b", "street", text)
+    return " ".join(text.split())
+
+
+def _key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.casefold())
+
+
+_TRAIN_NO = re.compile(r"^[A-Z-]+_[A-Z]+(\d+)")
+
+
+def train_number(trip_id: str) -> str | None:
+    """Metra trip ids read like BNSF_BN1200_V4_A: the public train number is 1200."""
+    match = _TRAIN_NO.match(trip_id or "")
+    return match.group(1) if match else None
+
+
+@dataclass
+class Stop:
+    stop_id: str
+    name: str
+    lat: float
+    lon: float
+    zone: str
+    accessible: bool | None
+    lines: list[str] = field(default_factory=list)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "stop_id": self.stop_id,
+            "name": self.name,
+            "descriptive_name": f"{self.name} ({', '.join(self.lines)})",
+            "lines": list(self.lines),
+            "zone": self.zone,
+            "accessible": self.accessible,
+            "lat": self.lat,
+            "lon": self.lon,
+        }
+
+
+@dataclass
+class StopTime:
+    stop_id: str
+    seq: int
+    arrival: int
+    departure: int
+    pickup: int
+    dropoff: int
+
+
+@dataclass
+class Trip:
+    trip_id: str
+    route: str
+    service: str
+    headsign: str
+    direction: int | None
+    times: list[StopTime] = field(default_factory=list)
+
+
+class _Index:
+    def __init__(self) -> None:
+        self.stops: dict[str, Stop] = {}
+        self.routes: dict[str, dict[str, str]] = {}
+        self.trips: dict[str, Trip] = {}
+        self.by_stop: dict[str, list[tuple[str, int]]] = {}
+        self.calendar: dict[str, tuple[tuple[bool, ...], date, date]] = {}
+        self.exceptions: dict[date, dict[str, int]] = {}
+
+    @classmethod
+    def load(cls, folder: Path) -> _Index:
+        idx = cls()
+        for r in _read(folder, "routes.txt"):
+            if r.get("route_id"):
+                idx.routes[r["route_id"]] = {
+                    "name": r.get("route_long_name") or r["route_id"],
+                    "color": r.get("route_color", ""),
+                }
+        for r in _read(folder, "stops.txt"):
+            lat, lon = geo.to_float(r.get("stop_lat")), geo.to_float(r.get("stop_lon"))
+            if not r.get("stop_id") or lat is None or lon is None:
+                continue
+            wb = r.get("wheelchair_boarding", "")
+            idx.stops[r["stop_id"]] = Stop(
+                r["stop_id"], r.get("stop_name") or r["stop_id"], lat, lon, r.get("zone_id", ""),
+                True if wb == "1" else False if wb == "2" else None,
+            )
+        for r in _read(folder, "trips.txt"):
+            if r.get("trip_id") and r.get("route_id"):
+                direction = r.get("direction_id", "")
+                idx.trips[r["trip_id"]] = Trip(
+                    r["trip_id"], r["route_id"], r.get("service_id", ""), r.get("trip_headsign", ""),
+                    int(direction) if direction in ("0", "1") else None,
+                )
+        for r in _read(folder, "stop_times.txt"):
+            trip = idx.trips.get(r.get("trip_id", ""))
+            if trip is None or r.get("stop_id") not in idx.stops:
+                continue
+            arr, dep = _secs(r.get("arrival_time", "")), _secs(r.get("departure_time", ""))
+            if arr is None and dep is None:
+                continue
+            trip.times.append(StopTime(
+                r["stop_id"], _int(r.get("stop_sequence", "")),
+                arr if arr is not None else dep,  # type: ignore[arg-type]
+                dep if dep is not None else arr,  # type: ignore[arg-type]
+                _int(r.get("pickup_type", "")), _int(r.get("drop_off_type", "")),
+            ))
+        lines: dict[str, set[str]] = {}
+        for trip in idx.trips.values():
+            trip.times.sort(key=lambda st: st.seq)
+            for i, st in enumerate(trip.times):
+                idx.by_stop.setdefault(st.stop_id, []).append((trip.trip_id, i))
+                lines.setdefault(st.stop_id, set()).add(trip.route)
+        for stop_id, routes in lines.items():
+            idx.stops[stop_id].lines = sorted(routes)
+        for r in _read(folder, "calendar.txt"):
+            try:
+                start = datetime.strptime(r["start_date"], "%Y%m%d").date()
+                end = datetime.strptime(r["end_date"], "%Y%m%d").date()
+            except (KeyError, ValueError):
+                continue
+            days = tuple(r.get(d) == "1" for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"))
+            idx.calendar[r.get("service_id", "")] = (days, start, end)
+        for r in _read(folder, "calendar_dates.txt"):
+            try:
+                d = datetime.strptime(r["date"], "%Y%m%d").date()
+            except (KeyError, ValueError):
+                continue
+            idx.exceptions.setdefault(d, {})[r.get("service_id", "")] = _int(r.get("exception_type", ""))
+        if not idx.stops or not idx.trips:
+            raise UpstreamError(SERVICE, "the schedule has no stations or trips")
+        return idx
+
+    def active_services(self, d: date) -> set[str]:
+        active = {sid for sid, (days, start, end) in self.calendar.items() if start <= d <= end and days[d.weekday()]}
+        for sid, kind in self.exceptions.get(d, {}).items():
+            if kind == 1:
+                active.add(sid)
+            elif kind == 2:
+                active.discard(sid)
+        return active
+
+    def line_name(self, route: str) -> str:
+        return self.routes.get(route, {}).get("name", route)
+
+    def resolve_line(self, line: str) -> str:
+        key = _key(line)
+        for route in self.routes:
+            if _key(route) == key or _key(self.routes[route]["name"]) == key:
+                return route
+        if key in LINE_ALIASES and LINE_ALIASES[key] in self.routes:
+            return LINE_ALIASES[key]
+        known = ", ".join(f"{r} ({self.routes[r]['name']})" for r in sorted(self.routes))
+        raise NotFound(f"No Metra line {line!r}. Lines: {known}.")
+
+    def match_stations(self, query: str, route: str | None = None) -> list[Stop]:
+        q = query.strip()
+        if not q:
+            return []
+        if q.upper() in self.stops:
+            return [self.stops[q.upper()]]
+        n = _norm(q)
+        alias = STATION_ALIASES.get(n)
+        if alias in self.stops:
+            return [self.stops[alias]]
+        pool = [s for s in self.stops.values() if route is None or route in s.lines]
+        exact = [s for s in pool if _norm(s.name) == n]
+        if exact:
+            return exact
+        tokens = n.split()
+        return [
+            s for s in pool
+            if tokens and all(any(w.startswith(t) for w in _norm(s.name).split()) for t in tokens)
+        ]
+
+    def resolve_station(self, query: str, route: str | None = None) -> Stop:
+        found = self.match_stations(query, route)
+        if len(found) == 1:
+            return found[0]
+        on = f" on {route}" if route else ""
+        if not found:
+            raise NotFound(
+                f"No Metra station matches {query!r}{on}. Search with `chicago-transit metra stations` "
+                "or the find_metra_station tool."
+            )
+        raise Ambiguous(
+            f"{query!r} matches {len(found)} Metra stations{on}; pass a stop id or a line.",
+            [s.summary() for s in sorted(found, key=lambda s: s.name)[:8]],
+        )
+
+
+_index: _Index | None = None
+_lock = threading.Lock()
+
+
+def reset() -> None:
+    global _index, _last_failure
+    with _lock:
+        _index = None
+        _last_failure = None
+
+
+def index() -> _Index:
+    global _index
+    with _lock:
+        if _index is None:
+            if not available():
+                raise NotFound("Metra's schedule is not downloaded. Run `chicago-transit sync --metra`.")
+            try:
+                _index = _Index.load(metra_dir())
+            except (OSError, UnicodeDecodeError, csv.Error) as exc:
+                raise UpstreamError(SERVICE, f"could not read the saved schedule ({type(exc).__name__}); run `chicago-transit sync --metra`") from None
+        return _index
+
+
+def _service_start(d: date) -> datetime:
+    """GTFS times count from noon minus 12 hours, which is midnight except on DST days."""
+    return datetime.combine(d, dtime(12), tzinfo=timeutil.CHICAGO) - timedelta(hours=12)
+
+
+# -- realtime ---------------------------------------------------------------------------------
+
+
+def _feed(name: str) -> rt.FeedMessage:
+    key = config.metra_key()
+    if not key:
+        raise MissingAPIKey("Metra realtime", config.METRA_KEY_ENV, config.METRA_KEY_URL)
+    try:
+        body = net.get_bytes(RT_BASE + name, headers={"Authorization": f"Bearer {key}"}, ttl=RT_TTL, service=RT_SERVICE)
+    except UpstreamError as exc:
+        if "HTTP 401" in str(exc) or "HTTP 403" in str(exc):
+            raise UpstreamError(RT_SERVICE, f"the key in {config.METRA_KEY_ENV} was refused") from None
+        raise
+    msg = rt.FeedMessage()
+    try:
+        msg.ParseFromString(body)
+    except DecodeError:
+        raise UpstreamError(RT_SERVICE, "response was not a GTFS-Realtime feed") from None
+    return msg
+
+
+def _feed_time(msg: rt.FeedMessage) -> str | None:
+    ts = msg.header.timestamp if msg.header.HasField("timestamp") else 0
+    return timeutil.iso(timeutil.from_unix(ts)) if ts else None
+
+
+def _text(translated: rt.TranslatedString) -> str:
+    best = ""
+    for tr in translated.translation:
+        if tr.language in ("", "en", "EN", "en-US"):
+            return tr.text.strip()
+        best = best or tr.text.strip()
+    return best
+
+
+def _event_time(event: rt.TripUpdate.StopTimeEvent, scheduled: datetime) -> datetime | None:
+    if event.HasField("time") and event.time > 0:
+        return timeutil.from_unix(event.time)
+    if event.HasField("delay"):
+        return scheduled + timedelta(seconds=event.delay)
+    return None
+
+
+def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[datetime | None, bool]:
+    """Expected departure at stop i, and whether the stop is skipped. None means no estimate."""
+    position = {st.stop_id: j for j, st in enumerate(trip.times)}
+    delay: float | None = tu.delay if tu.HasField("delay") else None
+    for stu in tu.stop_time_update:
+        j = position.get(stu.stop_id) if stu.stop_id else None
+        if j is None and stu.HasField("stop_sequence"):
+            j = next((k for k, st in enumerate(trip.times) if st.seq == stu.stop_sequence), None)
+        if j is None or j > i:
+            continue
+        st = trip.times[j]
+        if j == i:
+            if stu.schedule_relationship == rt.TripUpdate.StopTimeUpdate.SKIPPED:
+                return None, True
+            for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
+                if stu.HasField(name):
+                    when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
+                    if when is not None:
+                        if name == "arrival":  # carry the arrival delay to the departure
+                            when += timedelta(seconds=st.departure - st.arrival)
+                        return when, False
+        else:
+            # An update for an earlier stop carries its delay forward (GTFS-Realtime propagation).
+            for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
+                if stu.HasField(name):
+                    when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
+                    if when is not None:
+                        delay = (when - (base + timedelta(seconds=sched))).total_seconds()
+                        break
+    if delay is None:
+        return None, False
+    return base + timedelta(seconds=trip.times[i].departure + delay), False
+
+
+def _status(canceled: bool, skipped: bool, live: bool, delay_min: int | None) -> str:
+    if canceled:
+        return "canceled"
+    if skipped:
+        return "skips this stop"
+    if not live:
+        return "scheduled"
+    if delay_min is None or abs(delay_min) < 1:
+        return "on time"
+    return f"{delay_min} min late" if delay_min > 0 else f"{-delay_min} min early"
+
+
+# -- public queries ---------------------------------------------------------------------------
+
+
+def _to_filter(idx: _Index, to: str | None) -> Callable[[Trip, int], bool] | None:
+    if not to or not to.strip():
+        return None
+    n = _norm(to)
+    if n in ("inbound", "in", "chicago", "downtown", "loop", "the loop"):
+        return lambda trip, i: trip.direction == INBOUND
+    if n in ("outbound", "out", "suburbs"):
+        return lambda trip, i: trip.direction is not None and trip.direction != INBOUND
+    targets = {s.stop_id for s in idx.match_stations(to)}
+    if targets:
+        return lambda trip, i: any(st.stop_id in targets and st.dropoff != 1 for st in trip.times[i + 1:])
+    if any(n in _norm(t.headsign) for t in idx.trips.values()):
+        return lambda trip, i: n in _norm(trip.headsign)
+    raise NotFound(f"No Metra station or destination matches {to!r}. Use a station name, 'inbound' or 'outbound'.")
+
+
+def departures(
+    station: str,
+    line: str | None = None,
+    to: str | None = None,
+    limit: int = 8,
+    window_minutes: int = 240,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Next Metra departures from a station: timetable, with live delays and cancellations when
+    METRA_API_KEY is set."""
+    notes = ensure_static()
+    idx = index()
+    route = idx.resolve_line(line) if line else None
+    stop = idx.resolve_station(station, route)
+    now = now or timeutil.now()
+    limit = max(1, min(int(limit), 30))
+    window = timedelta(minutes=max(10, min(int(window_minutes), 24 * 60)))
+    keep = _to_filter(idx, to)
+
+    rows: list[dict[str, Any]] = []
+    for d in (now.date() - timedelta(days=1), now.date()):
+        services = idx.active_services(d)
+        base = _service_start(d)
+        for trip_id, i in idx.by_stop.get(stop.stop_id, ()):
+            trip = idx.trips[trip_id]
+            if trip.service not in services or (route and trip.route != route):
+                continue
+            st = trip.times[i]
+            if i == len(trip.times) - 1 or st.pickup == 1:
+                continue  # the train ends here, or does not pick up
+            scheduled = base + timedelta(seconds=st.departure)
+            # Keep trains scheduled up to an hour ago: a late train may still be coming.
+            if not (now - timedelta(minutes=60) <= scheduled <= now + window):
+                continue
+            if keep and not keep(trip, i):
+                continue
+            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled})
+
+    updates: dict[str, rt.TripUpdate] = {}
+    live_feed = False
+    as_of = None
+    if config.metra_key():
+        try:
+            msg = _feed("tripupdates")
+            as_of = _feed_time(msg)
+            live_feed = True
+            for entity in msg.entity:
+                if entity.HasField("trip_update") and entity.trip_update.trip.trip_id:
+                    updates[entity.trip_update.trip.trip_id] = entity.trip_update
+        except ChicagoTransitError as exc:
+            notes.append(f"Live Metra data unavailable, showing the timetable: {exc}")
+    else:
+        notes.append(
+            f"Times are Metra's timetable. Set {config.METRA_KEY_ENV} ({config.METRA_KEY_URL}) for live delays "
+            "and cancellations."
+        )
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        trip: Trip = row["trip"]
+        st = trip.times[row["i"]]
+        scheduled: datetime = row["scheduled"]
+        tu = updates.get(trip.trip_id)
+        canceled = skipped = False
+        expected: datetime | None = scheduled
+        live = tu is not None
+        if tu is not None:
+            if tu.trip.schedule_relationship == rt.TripDescriptor.CANCELED:
+                canceled = True
+            else:
+                estimate, skipped = _expected(trip, row["i"], row["base"], tu)
+                expected = estimate or scheduled  # Metra: no estimate means on schedule
+        if expected < now - timedelta(minutes=1) and not canceled:
+            continue  # already gone
+        if canceled and scheduled < now - timedelta(minutes=5):
+            continue
+        delay_min = round((expected - scheduled).total_seconds() / 60) if live and not canceled else None
+        minutes = max(0, round((expected - now).total_seconds() / 60))
+        item = {
+            "train": train_number(trip.trip_id),
+            "trip_id": trip.trip_id,
+            "line": trip.route,
+            "line_name": idx.line_name(trip.route),
+            "destination": trip.headsign or idx.stops[trip.times[-1].stop_id].name,
+            "direction": "inbound" if trip.direction == INBOUND else "outbound" if trip.direction is not None else None,
+            "scheduled": timeutil.iso(scheduled),
+            "expected": None if canceled else timeutil.iso(expected),
+            "minutes": None if canceled else minutes,
+            "delay_minutes": delay_min,
+            "live": live,
+            "canceled": canceled,
+            "skipped": skipped,
+            "flag_stop": st.pickup == 3,
+            "status": _status(canceled, skipped, live, delay_min),
+        }
+        out.append(item)
+    out.sort(key=lambda x: (x["expected"] or x["scheduled"]))
+    if live_feed and not any(x["live"] for x in out) and out:
+        notes.append("No live updates for these trains yet; Metra reports trains once they start running.")
+    if not out:
+        notes.append(f"No Metra departures from {stop.name} in the next {int(window.total_seconds() // 60)} minutes.")
+    return {
+        "station": stop.summary(),
+        "as_of": timeutil.iso(now),
+        "feed_time": as_of,
+        "departures": out[:limit],
+        "notes": notes,
+    }
+
+
+def trains(line: str | None = None) -> dict[str, Any]:
+    """Every Metra train reporting a GPS position (needs METRA_API_KEY)."""
+    notes = ensure_static()
+    idx = index()
+    route = idx.resolve_line(line) if line else None
+    msg = _feed("positions")
+    out: list[dict[str, Any]] = []
+    for entity in msg.entity:
+        if not entity.HasField("vehicle"):
+            continue
+        v = entity.vehicle
+        trip = idx.trips.get(v.trip.trip_id)
+        line_id = v.trip.route_id or (trip.route if trip else "")
+        if route and line_id != route:
+            continue
+        if not v.HasField("position"):
+            continue
+        stop = idx.stops.get(v.stop_id) if v.stop_id else None
+        out.append({
+            "train": train_number(v.trip.trip_id) or (v.vehicle.label or None),
+            "trip_id": v.trip.trip_id or None,
+            "line": line_id or None,
+            "line_name": idx.line_name(line_id) if line_id else None,
+            "destination": trip.headsign if trip else None,
+            "lat": round(v.position.latitude, 6),
+            "lon": round(v.position.longitude, 6),
+            "bearing": round(v.position.bearing) if v.position.HasField("bearing") else None,
+            "stop": stop.name if stop else None,
+            "stop_status": _STOP_STATUS.get(v.current_status) if stop else None,
+            "updated": timeutil.iso(timeutil.from_unix(v.timestamp)) if v.timestamp else None,
+        })
+    out.sort(key=lambda t: (t["line"] or "", t["train"] or ""))
+    return {"line": route, "feed_time": _feed_time(msg), "trains": out, "notes": notes}
+
+
+def alerts(
+    line: str | None = None,
+    station: str | None = None,
+    include_upcoming: bool = False,
+) -> dict[str, Any]:
+    """Metra service alerts (needs METRA_API_KEY)."""
+    notes = ensure_static()
+    idx = index()
+    route = idx.resolve_line(line) if line else None
+    stop = idx.resolve_station(station, route) if station else None
+    msg = _feed("alerts")
+    now = timeutil.now().timestamp()
+    out: list[dict[str, Any]] = []
+    for entity in msg.entity:
+        if not entity.HasField("alert"):
+            continue
+        a = entity.alert
+        periods = [(p.start or None, p.end or None) for p in a.active_period]
+        active = not periods or any((s is None or s <= now) and (e is None or now <= e) for s, e in periods)
+        upcoming = not active and any(s is not None and s > now for s, _ in periods)
+        if not active and not (include_upcoming and upcoming):
+            continue
+        routes = sorted({ie.route_id for ie in a.informed_entity if ie.route_id})
+        stops = sorted({ie.stop_id for ie in a.informed_entity if ie.stop_id})
+        if route and routes and route not in routes:
+            continue
+        if route and not routes and stops and not any(route in idx.stops[s].lines for s in stops if s in idx.stops):
+            continue
+        if stop and stops and stop.stop_id not in stops:
+            continue
+        if stop and not stops and routes and not set(routes) & set(stop.lines):
+            continue
+        starts = [s for s, _ in periods if s]
+        ends = [e for _, e in periods if e]
+        out.append({
+            "id": entity.id,
+            "headline": _text(a.header_text),
+            "description": _text(a.description_text),
+            "url": _text(a.url) or None,
+            "cause": rt.Alert.Cause.Name(a.cause) if a.HasField("cause") else None,
+            "effect": rt.Alert.Effect.Name(a.effect) if a.HasField("effect") else None,
+            "lines": routes,
+            "stations": [idx.stops[s].name if s in idx.stops else s for s in stops],
+            "active": active,
+            "start": timeutil.iso(timeutil.from_unix(min(starts))) if starts else None,
+            "end": timeutil.iso(timeutil.from_unix(max(ends))) if ends else None,
+        })
+    return {"line": route, "station": stop.summary() if stop else None, "feed_time": _feed_time(msg), "alerts": out, "notes": notes}
+
+
+def find_stations(
+    query: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    line: str | None = None,
+    radius_m: float = 2000,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Search Metra stations by name, line, and/or distance from a point (no key)."""
+    notes = ensure_static()
+    idx = index()
+    route = idx.resolve_line(line) if line else None
+    limit = max(1, min(int(limit), 50))
+    if query:
+        pool = idx.match_stations(query, route)
+    else:
+        pool = [s for s in idx.stops.values() if route is None or route in s.lines]
+    rows: list[dict[str, Any]] = []
+    for s in pool:
+        item = s.summary()
+        item.pop("descriptive_name")
+        if lat is not None and lon is not None:
+            dist = geo.distance_m(lat, lon, s.lat, s.lon)
+            if not query and dist > radius_m:
+                continue
+            item["distance_m"] = round(dist)
+        rows.append(item)
+    if lat is not None and lon is not None:
+        rows.sort(key=lambda r: r["distance_m"])
+    else:
+        rows.sort(key=lambda r: r["name"])
+    if not rows and lat is not None and lon is not None and not query:
+        closest = min(idx.stops.values(), key=lambda s: geo.distance_m(lat, lon, s.lat, s.lon))
+        dist = geo.distance_m(lat, lon, closest.lat, closest.lon)
+        notes.append(f"No Metra station within {radius_m:.0f} m; the closest is {closest.name} at {dist:.0f} m.")
+    return {"line": route, "stations": rows[:limit], "notes": notes}
+
+
+def stations_near(lat: float, lon: float, radius_m: float = 1500, limit: int = 5) -> list[dict[str, Any]]:
+    return find_stations(lat=lat, lon=lon, radius_m=radius_m, limit=limit)["stations"]

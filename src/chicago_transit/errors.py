@@ -40,6 +40,6 @@ class Ambiguous(ChicagoTransitError):
     def __init__(self, message: str, candidates: list[dict[str, Any]]):
         self.candidates = candidates
         lines = "; ".join(
-            f"{c['map_id']} {c.get('descriptive_name') or c['name']}" for c in candidates
+            f"{c.get('map_id') or c.get('stop_id')} {c.get('descriptive_name') or c['name']}" for c in candidates
         )
         super().__init__(f"{message} Candidates: {lines}")

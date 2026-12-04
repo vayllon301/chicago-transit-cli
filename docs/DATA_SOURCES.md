@@ -15,6 +15,8 @@ the live endpoint unless marked otherwise.
 | Bus daily boardings | Data Portal `jyb9-n7fm` | none | 1 h |
 | Divvy GBFS 2.3 | `https://gbfs.lyft.com/gbfs/2.3/chi/en/{station_information,station_status}.json` | none | 1 h info, 30 s status |
 | OpenStreetMap Nominatim | `https://nominatim.openstreetmap.org/search` | none | 30 d disk cache (`geocode_cache.json`) |
+| Metra static GTFS | `https://schedules.metrarail.com/gtfs/schedule.zip` (~400 KB) | none | on first use, refreshed daily |
+| Metra GTFS-Realtime | `https://gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}` | `METRA_API_KEY` (bearer) | 30 s |
 
 No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chicago-transit refuses
 redirects on requests that carry a key, since the key would travel with them, and stops reading at
@@ -110,7 +112,36 @@ live in automated tests).
 - Live requests are rate-limited to at most 1 request per second and cached on disk in
   `data_dir()/geocode_cache.json` with a 30-day TTL.
 
+## Metra
+
+Checked 2026-12-04.
+
+- Static GTFS: `schedules.metrarail.com/gtfs/schedule.zip` answers 200 without a key and does not
+  redirect. `published.txt` beside it gives the publish time (2026-11-14 at the check). 11 routes
+  (`BNSF`, `HC`, `MD-N`, `MD-W`, `ME`, `NCS`, `RI`, `SWS`, `UP-N`, `UP-NW`, `UP-W`), 241 stops,
+  3,371 trips, about 63,000 stop times. chicago-transit keeps routes, stops, trips, stop_times,
+  calendar and calendar_dates and drops the rest (shapes, fares).
+- The CSV has a space after every comma (`BNSF, A1, BNSF_BN1200_V4_A`): read it with
+  `skipinitialspace` and strip values.
+- Stop ids are words (`CUS` Union Station, `OTC` Ogilvie, `LSS` LaSalle, `MILLENNIUM`,
+  `BNWESTERN`, `WESTERNAVE`). Trip ids read `BNSF_BN1200_V4_A`; the digits are the public train
+  number (1200). `direction_id` 1 is inbound to downtown on every trip ending at a downtown
+  terminal. Times run past 24:00 for trains after midnight. `pickup_type`/`drop_off_type` 3 marks a
+  flag stop.
+- Several stations share a name across systems and lines: "Western" matches `BNWESTERN` (BNSF),
+  `WESTERNAVE` (MD-N, MD-W, NCS) and Western Springs; the CTA also has 'L' stations called Western.
+  Metra stations are matched separately from 'L' stations.
+- Realtime: `gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}` answer 403 (Azure
+  Application Gateway) without a key. Transitland describes the key as an `api_token` query
+  parameter; Metra's API page (as summarized in search results) and two open-source clients also
+  send `Authorization: Bearer <key>`. chicago-transit sends the header so the key never sits in a
+  URL. **Not yet exercised with a real key**: the format (protobuf GTFS-Realtime), the bearer header
+  and matching trip ids between static and realtime come from documentation only.
+- Metra: a trip that should be running but has no trip update is on schedule. Clients poll no more
+  often than every 30 s.
+- Key and license: request at https://metra.com/developers (metra.com pages return 403 to
+  scripted clients; open them in a browser).
+
 ## Not available
 
 - Train crowding, a trip planner, and any archive of past arrivals or positions (hence `record`).
-- Metra (GTFS-RT, needs its own key and protobuf) is not wired in yet.
