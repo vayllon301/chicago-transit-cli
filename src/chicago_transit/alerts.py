@@ -146,7 +146,7 @@ def station_scope(alert: dict[str, Any], station: stations.Station) -> str | Non
     - 'station': lists this station, or lists no station and names only this station in its headline
       (CTA's State/Lake closure lists only the five lines)
     - 'other_station': explicitly lists other station(s) via ServiceType 'T' and not this station,
-      or lists no station and its headline announces another station's closure
+      or lists no station and its headline is exactly another station's closure notice
     - None: line- or system-level (not restricted to explicit station ids)
     """
     svcs = _services(alert)
@@ -156,16 +156,23 @@ def station_scope(alert: dict[str, Any], station: stations.Station) -> str | Non
     named = _headline_station(alert, svcs)
     if named == station.map_id:
         return "station"
-    if named is not None and _is_station_closure(alert):
-        # "State/Lake Elevated Station Temporary Closure" is about State/Lake only; a headline that
-        # merely names a station ("Trains to Howard delayed") stays line-wide.
+    if named is not None and _is_station_closure_headline(alert, named):
+        # "State/Lake Elevated Station Temporary Closure" is about State/Lake only. Anything less
+        # explicit ("Trains to Howard delayed", "Brown Line delayed due to State/Lake station
+        # closure") stays line-wide: abstain rather than drop a delay.
         return "other_station"
     return None
 
 
-def _is_station_closure(alert: dict[str, Any]) -> bool:
-    headline = str(alert.get("Headline") or "")
-    return bool(re.search(r"\bstation\b", headline, re.I) and re.search(r"\bclos(?:ed|ure|ing|es)\b", headline, re.I))
+def _is_station_closure_headline(alert: dict[str, Any], map_id: str) -> bool:
+    """Allowlist: the headline starts with the station's name and ends with a closure, e.g.
+    "<Station> [Elevated] Station [Temporary] Closure" or "<Station> Station Closed"."""
+    station = stations.index().by_map_id.get(map_id)
+    if station is None:
+        return False
+    headline = " ".join(str(alert.get("Headline") or "").split())
+    pattern = rf"{re.escape(station.name)}(?:\s+\w+)?\s+station\s+(?:temporary\s+|temporarily\s+)?(?:closure|closed)"
+    return re.fullmatch(pattern, headline, re.I) is not None
 
 
 def affects_station(alert: dict[str, Any], station: stations.Station) -> bool:

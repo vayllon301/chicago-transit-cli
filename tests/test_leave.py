@@ -1428,8 +1428,83 @@ def test_data_dir_falls_back_to_legacy_chitransit_dir(tmp_path, monkeypatch):
 
     monkeypatch.delenv("CHICAGO_TRANSIT_HOME", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # Windows base
     assert config.data_dir() == tmp_path / "chicago-transit"
     (tmp_path / "chitransit").mkdir()
     assert config.data_dir() == tmp_path / "chitransit"
     (tmp_path / "chicago-transit").mkdir()
     assert config.data_dir() == tmp_path / "chicago-transit"
+
+
+def test_due_bus_with_future_prdtm_is_not_a_wait(http):
+    payload = {
+        "bustime-response": {
+            "prd": [
+                {
+                    "tmstmp": "20261130 08:02:00",
+                    "typ": "A",
+                    "stpnm": "Clark & Division",
+                    "stpid": "1850",
+                    "vid": "4001",
+                    "rt": "22",
+                    "rtdir": "Southbound",
+                    "des": "Harrison",
+                    "prdtm": "20261130 08:02:00",
+                    "dly": False,
+                    "dyn": 0,
+                    "prdctdn": "DUE",
+                },
+                {
+                    "tmstmp": "20261130 08:00:00",
+                    "typ": "A",
+                    "stpnm": "Clark & Division",
+                    "stpid": "1850",
+                    "vid": "4002",
+                    "rt": "22",
+                    "rtdir": "Southbound",
+                    "des": "Harrison",
+                    "prdtm": "20261130 08:10:00",
+                    "dly": False,
+                    "dyn": 0,
+                    "prdctdn": "10",
+                },
+            ]
+        }
+    }
+    http.add("/getpredictions", payload)
+    now_dt = datetime(2026, 11, 30, 8, 0, 0, tzinfo=timeutil.CHICAGO)
+    res = leave.when_to_leave(bus_stop="1850", walk_minutes=0, buffer_minutes=0, include_alerts=False, now=now_dt)
+    deps = res["recommendations"][0]["departures"]
+    assert deps[0]["arrives_in_minutes"] == 0 and deps[0]["status"] != "wait"
+    assert deps[1]["arrives_in_minutes"] == 10  # ordinary future prdtm untouched
+
+
+@pytest.mark.parametrize(
+    ("headline", "scope"),
+    [
+        ("State/Lake Elevated Station Temporary Closure", "other_station"),
+        ("State/Lake Station Closed", "other_station"),
+        ("Brown Line delayed due to State/Lake station closure", None),
+        ("Trains to Howard delayed", None),
+        ("Elevator at State/Lake station closed", None),
+    ],
+)
+def test_station_closure_headline_allowlist(headline, scope):
+    from chicago_transit import alerts, stations
+
+    alert = {"Headline": headline, "ImpactedService": {"Service": [{"ServiceType": "R", "ServiceId": "Brn"}, {"ServiceType": "R", "ServiceId": "Red"}]}}
+    clark_lake = stations.index().by_map_id["40380"]
+    assert alerts.station_scope(alert, clark_lake) == scope
+
+
+def test_no_match_note_says_destination_unknown(http):
+    http.add(
+        "/ttarrivals.aspx",
+        _train_payload(
+            [_make_eta(sta_id="40380", stp_id="30375", sta_nm="Clark/Lake", rn="221", rt="Blue", dest_nm="", tr_dr="5", arr_t="2026-11-30T08:08:00")]
+        ),
+    )
+    now_dt = datetime(2026, 11, 30, 8, 0, 0, tzinfo=timeutil.CHICAGO)
+    res = leave.when_to_leave("Clark/Lake", line="blue", to="Forest Park", walk_minutes=2, include_alerts=False, now=now_dt)
+    text = " ".join(res["notes"])
+    assert "destination unknown" in text and "Forest Park-bound" not in text

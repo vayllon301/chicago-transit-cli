@@ -302,6 +302,12 @@ def _evaluate_departure(
         anchor_utc = min(row_pred_dt.astimezone(timezone.utc), ref_utc)  # UTC: same-tz compare ignores fold
         arrival_dt = (anchor_utc + timedelta(minutes=float(dep["minutes"]))).astimezone(timeutil.CHICAGO)
 
+    if arrival_dt is not None and mode == "bus" and dep.get("minutes") == 0:
+        # DUE means at the stop now: a prdtm stamped after the decision clock (tolerated skew) must
+        # not turn it into a wait. Ordinary future prdtm values are left alone.
+        if arrival_dt.astimezone(timezone.utc) > ref_utc:
+            arrival_dt = ref_utc.astimezone(timeutil.CHICAGO)
+
     excluded_reason: str | None = None
     if mode == "train":
         if dep.get("schedule_fault"):
@@ -939,7 +945,7 @@ def when_to_leave(
         if to is not None:
             filtered = [d for d in raw_deps if _matches_to(d, to, "train", idx)]
             if raw_deps and not filtered:
-                seen = sorted({f"{d['line']} {d.get('direction') or d.get('destination') or '?'}" for d in raw_deps})
+                seen = sorted({f"{d['line']} to {d['destination']}" if d.get("destination") else f"{d['line']} (destination unknown)" for d in raw_deps})
                 notes.append(f"No upcoming trains matched to={to!r}. Currently predicted: {', '.join(seen)}.")
         else:
             filtered = raw_deps
