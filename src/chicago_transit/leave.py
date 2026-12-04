@@ -302,7 +302,7 @@ def _evaluate_departure(
         anchor_utc = min(row_pred_dt.astimezone(timezone.utc), ref_utc)  # UTC: same-tz compare ignores fold
         arrival_dt = (anchor_utc + timedelta(minutes=float(dep["minutes"]))).astimezone(timeutil.CHICAGO)
 
-    if arrival_dt is not None and mode == "bus" and dep.get("minutes") == 0:
+    if arrival_dt is not None and mode == "bus" and str(dep.get("countdown") or "").strip().upper() == "DUE":
         # DUE means at the stop now: a prdtm stamped after the decision clock (tolerated skew) must
         # not turn it into a wait. Ordinary future prdtm values are left alone.
         if arrival_dt.astimezone(timezone.utc) > ref_utc:

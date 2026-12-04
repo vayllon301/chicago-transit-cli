@@ -171,7 +171,7 @@ def _is_station_closure_headline(alert: dict[str, Any], map_id: str) -> bool:
     if station is None:
         return False
     headline = " ".join(str(alert.get("Headline") or "").split())
-    pattern = rf"{re.escape(station.name)}(?:\s+\w+)?\s+station\s+(?:temporary\s+|temporarily\s+)?(?:closure|closed)"
+    pattern = rf"{re.escape(station.name)}(?:\s+elevated)?\s+station\s+(?:temporary\s+|temporarily\s+)?(?:closure|closed)"
     return re.fullmatch(pattern, headline, re.I) is not None
 
 

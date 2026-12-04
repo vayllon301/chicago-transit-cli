@@ -1487,6 +1487,7 @@ def test_due_bus_with_future_prdtm_is_not_a_wait(http):
         ("Brown Line delayed due to State/Lake station closure", None),
         ("Trains to Howard delayed", None),
         ("Elevator at State/Lake station closed", None),
+        ("State/Lake Red Station Closure", None),
     ],
 )
 def test_station_closure_headline_allowlist(headline, scope):
@@ -1508,3 +1509,32 @@ def test_no_match_note_says_destination_unknown(http):
     res = leave.when_to_leave("Clark/Lake", line="blue", to="Forest Park", walk_minutes=2, include_alerts=False, now=now_dt)
     text = " ".join(res["notes"])
     assert "destination unknown" in text and "Forest Park-bound" not in text
+
+
+def test_numeric_zero_countdown_is_not_clamped_like_due(http):
+    payload = {
+        "bustime-response": {
+            "prd": [
+                {
+                    "tmstmp": "20261130 08:01:00",
+                    "typ": "A",
+                    "stpnm": "Clark & Division",
+                    "stpid": "1850",
+                    "vid": "4001",
+                    "rt": "22",
+                    "rtdir": "Southbound",
+                    "des": "Harrison",
+                    "prdtm": "20261130 08:01:40",
+                    "dly": False,
+                    "dyn": 0,
+                    "prdctdn": "0",
+                }
+            ]
+        }
+    }
+    http.add("/getpredictions", payload)
+    now_dt = datetime(2026, 11, 30, 8, 0, 0, tzinfo=timeutil.CHICAGO)
+    res = leave.when_to_leave(bus_stop="1850", walk_minutes=1, buffer_minutes=0, include_alerts=False, now=now_dt)
+    dep = res["recommendations"][0]["departures"][0]
+    assert dep["status"] != "missed"
+    assert dep["arrival"].startswith("2026-11-30T08:01:40")
