@@ -432,9 +432,7 @@ def test_index_follows_a_newer_published_schedule(schedule):
     first, first_dir = metra.index(), metra._current_dir()
     metra.sync()
     metra.sync()
-    assert metra.index() is not first
-    gens = sorted(p.name for p in metra.metra_dir().glob("gen-*"))
-    assert len(gens) == 2 and first_dir.name not in gens  # current + previous only
+    assert metra.index() is not first and metra._current_dir() != first_dir
 
 
 def test_schedule_without_stop_times_is_refused(schedule):
@@ -534,3 +532,29 @@ def test_undated_update_goes_to_the_run_inside_the_window(schedule, metra_key):
     r = metra.departures("CUS", now=at(6, 50), window_minutes=24 * 60, limit=30)
     runs = [d for d in r["departures"] if d["train"] == "1201"]
     assert runs[0]["canceled"] is True  # Monday's 07:00; Tuesday's 07:00 is beyond the window
+
+
+def test_unrelated_dated_update_does_not_hide_undated_early_train(schedule, metra_key):
+    other = trip_update("UP-N_UN301_V1_A", ("OTC", "delay", 60))
+    other.trip_update.trip.start_date = "20261208"
+    schedule.add("/tripupdates", feed(trip_update("BNSF_BN1201_V2_A", ("CUS", "time", unix(at(6, 50)))), other))
+    r = metra.departures("CUS", now=at(6, 45), window_minutes=10)
+    assert [d["train"] for d in r["departures"]] == ["1201"]
+
+
+def test_prune_spares_young_and_current_generations(schedule):
+    import os
+    import time as _time
+
+    metra.sync()
+    root = metra.metra_dir()
+    stale = root / "gen-stale"
+    stale.mkdir()
+    old = _time.time() - 2 * metra.PRUNE_AFTER
+    os.utime(stale, (old, old))
+    in_flight = root / "gen-inflight"  # another process's download in progress
+    in_flight.mkdir()
+    metra.sync()
+    names = {p.name for p in root.glob("gen-*")}
+    assert "gen-stale" not in names and "gen-inflight" in names
+    assert metra._current_dir().name in names and metra.index().stops["CUS"]

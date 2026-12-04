@@ -37,6 +37,7 @@ RT_SERVICE = "Metra GTFS-Realtime"
 KEEP = ("stops.txt", "routes.txt", "trips.txt", "stop_times.txt", "calendar.txt", "calendar_dates.txt")
 MAX_MEMBER_BYTES = 64 * 1024 * 1024  # stop_times.txt is about 5 MB; a bounded read stops a zip bomb
 STATIC_MAX_AGE = timedelta(hours=24)
+PRUNE_AFTER = 3600.0  # seconds; younger gen-* folders may be another process's download or publish
 RT_TTL = 30.0  # Metra's feeds refresh about every 30 s; polling faster only spends quota
 
 INBOUND = 1  # direction_id 1 is toward downtown Chicago (every Union Station/OTC/Millennium/LaSalle trip)
@@ -147,7 +148,6 @@ def sync() -> dict[str, Any]:
     """
     root = metra_dir()
     root.mkdir(parents=True, exist_ok=True)
-    previous = _current_dir()
     gen = Path(tempfile.mkdtemp(prefix="gen-", dir=root))
     published = False
     try:
@@ -182,13 +182,25 @@ def sync() -> dict[str, Any]:
     finally:
         if not published:
             shutil.rmtree(gen, ignore_errors=True)
-    keep = {gen.name} | ({previous.name} if previous is not None else set())
-    for old in root.glob("gen-*"):
-        if old.name not in keep:
-            shutil.rmtree(old, ignore_errors=True)
+    _prune(root, gen)
     reset()
     idx = index()
     return {"path": str(gen), **meta, "stations": len(idx.stops), "trips": len(idx.trips)}
+
+
+def _prune(root: Path, own: Path) -> None:
+    """Remove old generations. Re-reads `current` now (another process may have published since),
+    and leaves anything younger than PRUNE_AFTER alone: it may be a download in progress or a
+    schedule a reader is still loading."""
+    current = _current_dir()
+    keep = {own.name} | ({current.name} if current is not None else set())
+    cutoff = timeutil.now().timestamp() - PRUNE_AFTER
+    for old in root.glob("gen-*"):
+        try:
+            if old.name not in keep and old.stat().st_mtime < cutoff:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def _load_checked(folder: Path) -> _Index:
@@ -470,13 +482,20 @@ def index() -> _Index:
     """The parsed schedule, reloaded when another process publishes a newer copy."""
     global _index, _index_gen
     with _lock:
-        folder = _current_dir()
-        if folder is None or not available():
-            raise NotFound("Metra's schedule is not downloaded. Run `chicago-transit sync --metra`.")
-        if _index is None or folder.name != _index_gen:
-            _index = _load_checked(folder)
-            _index_gen = folder.name
-        return _index
+        for attempt in range(2):
+            folder = _current_dir()
+            if folder is None or not available():
+                raise NotFound("Metra's schedule is not downloaded. Run `chicago-transit sync --metra`.")
+            if _index is not None and folder.name == _index_gen:
+                return _index
+            try:
+                _index = _load_checked(folder)
+                _index_gen = folder.name
+                return _index
+            except UpstreamError:
+                if attempt or _current_dir() == folder:
+                    raise  # broken for real, not a concurrent publish swapping it out
+        raise AssertionError("unreachable")
 
 
 def _service_start(d: date) -> datetime:
@@ -682,7 +701,7 @@ def departures(
             f"Times are Metra's timetable. Set {config.METRA_KEY_ENV} ({config.METRA_KEY_URL}) for live delays "
             "and cancellations."
         )
-    updated = set(undated) | {trip_id for trip_id, _ in dated}
+    base_days = set(days)
     for _, start in dated:  # a live estimate may move a train from another service day into the window
         try:
             d = datetime.strptime(start, "%Y%m%d").date()
@@ -706,8 +725,11 @@ def departures(
             if scheduled < now_utc - LOOKBACK:
                 continue
             in_window = scheduled <= horizon
-            if not in_window and trip.trip_id not in updated:
-                continue  # beyond the window, unless a live estimate may bring it inside
+            has_dated = (trip.trip_id, d.strftime("%Y%m%d")) in dated
+            if d not in base_days and not has_dated:
+                continue  # days searched only for dated updates admit only those trains
+            if not in_window and not (has_dated or trip.trip_id in undated):
+                continue  # beyond the window, unless this run's live estimate may bring it inside
             rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled, "date": d, "in_window": in_window})
 
     # An undated update names no service day: give it to the one run of that train inside the
