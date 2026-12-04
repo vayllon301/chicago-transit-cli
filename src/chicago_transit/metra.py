@@ -157,7 +157,12 @@ def sync() -> dict[str, Any]:
         old = work / "previous"
         if target.exists():
             target.replace(old)
-        staging.replace(target)
+        try:
+            staging.replace(target)
+        except OSError:
+            if old.exists() and not target.exists():
+                old.replace(target)  # put the working copy back before the work dir is removed
+            raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
     reset()
@@ -224,7 +229,10 @@ def _int(value: str, default: int = 0) -> int:
 def _read(folder: Path, name: str) -> list[dict[str, str]]:
     text = (folder / name).read_text(encoding="utf-8-sig")
     rows = csv.DictReader(io.StringIO(text), skipinitialspace=True)
-    return [{(k or "").strip(): (v or "").strip() for k, v in row.items()} for row in rows]
+    return [
+        {k.strip(): (v or "").strip() for k, v in row.items() if isinstance(k, str) and not isinstance(v, list)}
+        for row in rows
+    ]
 
 
 def _norm(text: str) -> str:
@@ -504,12 +512,19 @@ def _event_time(event: rt.TripUpdate.StopTimeEvent, scheduled: datetime) -> date
 
 
 def _realtime_skips(trip: Trip, tu: rt.TripUpdate | None) -> set[str]:
-    if tu is None:
-        return set()
-    return {
-        stu.stop_id for stu in tu.stop_time_update
-        if stu.stop_id and stu.schedule_relationship == rt.TripUpdate.StopTimeUpdate.SKIPPED
-    }
+    """Stop ids a running trip skips, whether the update names the stop by id or by sequence."""
+    if tu is None or tu.trip.schedule_relationship == rt.TripDescriptor.CANCELED:
+        return set()  # cancellation takes precedence; the caller reports the canceled trip
+    by_seq = {st.seq: st.stop_id for st in trip.times}
+    skips = set()
+    for stu in tu.stop_time_update:
+        if stu.schedule_relationship != rt.TripUpdate.StopTimeUpdate.SKIPPED:
+            continue
+        if stu.stop_id:
+            skips.add(stu.stop_id)
+        elif stu.HasField("stop_sequence") and stu.stop_sequence in by_seq:
+            skips.add(by_seq[stu.stop_sequence])
+    return skips
 
 
 NO_DATA = "no_data"
@@ -623,22 +638,6 @@ def departures(
     last = horizon.astimezone(timeutil.CHICAGO).date()
     days = [first + timedelta(days=k) for k in range((last - first).days + 1)]
 
-    rows: list[dict[str, Any]] = []
-    for d in days:
-        services = idx.active_services(d)
-        base = _service_start(d)
-        for trip_id, i in idx.by_stop.get(stop.stop_id, ()):
-            trip = idx.trips[trip_id]
-            if trip.service not in services or (route and trip.route != route):
-                continue
-            st = trip.times[i]
-            if i == len(trip.times) - 1 or st.pickup == 1:
-                continue  # the train ends here, or does not pick up
-            scheduled = base + timedelta(seconds=st.departure)
-            if not (now_utc - LOOKBACK <= scheduled <= horizon):
-                continue
-            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled, "date": d})
-
     dated: dict[tuple[str, str], rt.TripUpdate] = {}
     undated: dict[str, rt.TripUpdate] = {}
     live_feed = False
@@ -662,6 +661,26 @@ def departures(
             f"Times are Metra's timetable. Set {config.METRA_KEY_ENV} ({config.METRA_KEY_URL}) for live delays "
             "and cancellations."
         )
+    updated = set(undated) | {trip_id for trip_id, _ in dated}
+
+    rows: list[dict[str, Any]] = []
+    for d in days:
+        services = idx.active_services(d)
+        base = _service_start(d)
+        for trip_id, i in idx.by_stop.get(stop.stop_id, ()):
+            trip = idx.trips[trip_id]
+            if trip.service not in services or (route and trip.route != route):
+                continue
+            st = trip.times[i]
+            if i == len(trip.times) - 1 or st.pickup == 1:
+                continue  # the train ends here, or does not pick up
+            scheduled = base + timedelta(seconds=st.departure)
+            if scheduled < now_utc - LOOKBACK:
+                continue
+            if scheduled > horizon and trip.trip_id not in updated:
+                continue  # beyond the window, unless a live estimate may bring it inside
+            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled, "date": d})
+
     instances: dict[str, int] = {}
     for row in rows:
         instances[row["trip"].trip_id] = instances.get(row["trip"].trip_id, 0) + 1
@@ -865,6 +884,7 @@ def find_stations(
 def stations_near(lat: float, lon: float, radius_m: float = 1500, limit: int = 5) -> list[dict[str, Any]]:
     """Metra stations near a point from the schedule already on disk; never downloads."""
     idx = index()
+    limit = max(1, min(int(limit), 50))
     rows = []
     for s in idx.stops.values():
         dist = geo.distance_m(lat, lon, s.lat, s.lon)

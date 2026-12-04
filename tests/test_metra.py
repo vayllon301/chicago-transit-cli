@@ -468,3 +468,52 @@ def test_nearby_never_downloads_the_schedule(http):
     r = places.nearby(41.8789, -87.6359, radius_m=600, include_divvy=False, include_bus=False)
     assert "metra_stations" not in r and any("sync --metra" in n for n in r["notes"])
     assert not any(q.url.path.endswith("schedule.zip") for q in http.requests)
+
+
+def test_skip_by_stop_sequence_and_cancel_precedence(schedule, metra_key):
+    e = trip_update("BNSF_BN1201_V2_A")
+    stu = e.trip_update.stop_time_update.add()
+    stu.stop_sequence = 5  # AURORA, named by sequence only
+    stu.schedule_relationship = rt.TripUpdate.StopTimeUpdate.SKIPPED
+    schedule.add("/tripupdates", feed(e))
+    assert "1201" not in [d["train"] for d in metra.departures("CUS", to="Aurora", now=at(6, 50))["departures"]]
+    canceled = trip_update("BNSF_BN1201_V2_A", ("AURORA", "skip", None), canceled=True)
+    schedule.add("/tripupdates", feed(canceled))
+    net.clear_cache()
+    d = {x["train"]: x for x in metra.departures("CUS", to="Aurora", now=at(6, 50))["departures"]}
+    assert d["1201"]["canceled"] is True  # a canceled train is reported, not hidden
+
+
+def test_early_train_enters_the_window(schedule, metra_key):
+    schedule.add("/tripupdates", feed(trip_update("BNSF_BN1201_V2_A", ("CUS", "time", unix(at(6, 55))))))
+    r = metra.departures("CUS", now=at(6, 45), window_minutes=10)
+    assert [d["train"] for d in r["departures"]] == ["1201"] and r["departures"][0]["status"] == "5 min early"
+
+
+def test_failed_publish_keeps_previous_schedule(schedule, monkeypatch):
+    metra.sync()
+    real = Path.replace
+
+    def flaky(self, target):
+        if self.name == "metra" and self.parent.name.startswith("metra-sync-"):
+            raise OSError("disk full")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky)
+    with pytest.raises(OSError):
+        metra.sync()
+    monkeypatch.setattr(Path, "replace", real)
+    assert metra.available() and metra.index().stops["CUS"]
+
+
+def test_csv_row_with_extra_field_is_ignored_not_fatal(schedule, tmp_path):
+    metra.sync()
+    path = metra.metra_dir() / "stops.txt"
+    path.write_text(path.read_text() + "EXTRA, Extra Stop, ,41.9,-87.7,2, https://example.invalid,1, surplus\n")
+    metra.reset()
+    assert metra.index().stops["EXTRA"].name == "Extra Stop"
+
+
+def test_stations_near_clamps_limit(schedule):
+    metra.sync()
+    assert len(metra.stations_near(41.8789, -87.6359, radius_m=1000, limit=-1)) == 1
