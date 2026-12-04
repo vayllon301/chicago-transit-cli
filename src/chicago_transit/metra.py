@@ -144,7 +144,9 @@ def sync() -> dict[str, Any]:
 
     Each download goes to its own gen-* folder; switching the one-line `current` file with an
     atomic rename publishes it, so readers see the old schedule or the new one, never neither.
-    The previous generation is kept for readers still loading it; older ones are removed.
+    Afterwards, generations other than the current one and this one are removed once they are
+    more than an hour old (PRUNE_AFTER), so another process's download or a reader still
+    loading an older copy is left alone.
     """
     root = metra_dir()
     root.mkdir(parents=True, exist_ok=True)
