@@ -145,16 +145,27 @@ def station_scope(alert: dict[str, Any], station: stations.Station) -> str | Non
     """Classify an alert relative to one station:
     - 'station': lists this station, or lists no station and names only this station in its headline
       (CTA's State/Lake closure lists only the five lines)
-    - 'other_station': explicitly lists other station(s) via ServiceType 'T' and not this station
+    - 'other_station': explicitly lists other station(s) via ServiceType 'T' and not this station,
+      or lists no station and its headline announces another station's closure
     - None: line- or system-level (not restricted to explicit station ids)
     """
     svcs = _services(alert)
     station_ids = {sid for kind, sid in svcs if kind == "T"}
     if station_ids:
         return "station" if station.map_id in station_ids else "other_station"
-    if _headline_station(alert, svcs) == station.map_id:
+    named = _headline_station(alert, svcs)
+    if named == station.map_id:
         return "station"
+    if named is not None and _is_station_closure(alert):
+        # "State/Lake Elevated Station Temporary Closure" is about State/Lake only; a headline that
+        # merely names a station ("Trains to Howard delayed") stays line-wide.
+        return "other_station"
     return None
+
+
+def _is_station_closure(alert: dict[str, Any]) -> bool:
+    headline = str(alert.get("Headline") or "")
+    return bool(re.search(r"\bstation\b", headline, re.I) and re.search(r"\bclos(?:ed|ure|ing|es)\b", headline, re.I))
 
 
 def affects_station(alert: dict[str, Any], station: stations.Station) -> bool:

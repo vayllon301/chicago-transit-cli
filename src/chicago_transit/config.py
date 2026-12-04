@@ -51,7 +51,11 @@ def data_dir() -> Path:
         base = _env("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     else:
         base = _env("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "chicago-transit"
+    current = Path(base) / "chicago-transit"
+    legacy = Path(base) / "chitransit"  # pre-2026-12-02 name: keep existing history and synced data
+    if not current.exists() and legacy.is_dir():
+        return legacy
+    return current
 
 
 def history_db_path() -> Path:

@@ -165,14 +165,10 @@ def _matches_to(dep: dict[str, Any], to_query: str, mode: str, idx: stations.Sta
             return _tokens_match(rest, dest_tokens)
 
         query_tokens = _to_tokens(to_query, strip_fillers=True)
-        # For a named terminus/destination, match the advertised destination so a short-turn
-        # (e.g. Blue Line to UIC-Halsted) never matches a farther terminus ("Forest Park").
-        if dest_tokens:
-            return _tokens_match(query_tokens, dest_tokens)
-        direction = dep.get("direction") or ""
-        if " or " not in direction.lower():
-            return _tokens_match(query_tokens, set(_to_tokens(direction, strip_fillers=True)))
-        return False
+        # For a named terminus/destination, match only the advertised destination so a short-turn
+        # (e.g. Blue Line to UIC-Halsted) never matches a farther terminus ("Forest Park"). A row
+        # without a destination abstains: its direction label does not prove where it terminates.
+        return bool(dest_tokens) and _tokens_match(query_tokens, dest_tokens)
 
     query_tokens = _to_tokens(to_query, strip_fillers=True)
     if _tokens_match(query_tokens, dest_tokens):
@@ -301,8 +297,9 @@ def _evaluate_departure(
         arrival_dt, ambiguous_dst = _resolve_arrival_time(dep.get("arrival"), dst_anchor)
     elif dep.get("minutes") is not None and row_pred_dt is not None:
         # Countdown-only rows require their own valid observation timestamp; never borrow another
-        # vehicle's timestamp or the current clock.
-        anchor_utc = row_pred_dt.astimezone(timezone.utc)
+        # vehicle's timestamp or the current clock. An observation stamped after the decision clock
+        # (tolerated skew) is clamped to it, so skew never pushes a countdown (e.g. DUE) later.
+        anchor_utc = min(row_pred_dt.astimezone(timezone.utc), ref_utc)  # UTC: same-tz compare ignores fold
         arrival_dt = (anchor_utc + timedelta(minutes=float(dep["minutes"]))).astimezone(timeutil.CHICAGO)
 
     excluded_reason: str | None = None

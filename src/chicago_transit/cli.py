@@ -229,6 +229,8 @@ def fmt_leave(r: dict[str, Any]) -> str:
         marked_tight = False
         rows = []
         for d in g["departures"]:
+            if d["arrives_in_minutes"] is not None and d["arrives_in_minutes"] < 0:
+                continue  # already arrived/departed; still in --json
             arr_in = f"{d['arrives_in_minutes']:g} min" if d["arrives_in_minutes"] is not None else ""
             lv_at = _clock(d["leave_at"]) if d.get("leave_at") else "-"
             lv_in = f"{d['leave_in_minutes']:g} min" if d.get("leave_in_minutes") is not None else "-"

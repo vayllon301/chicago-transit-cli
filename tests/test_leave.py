@@ -827,7 +827,8 @@ def test_unfiltered_station_groups_by_line_and_direction(http):
     by_line = {g["line"]: g for g in res["recommendations"]}
     assert by_line["Blue"]["action"] == "none"  # 0.7 min < 2 min walk
     assert by_line["Brown"]["action"] == "leave_now"  # 3.5 min - 3 min lead = 0.5 min
-    assert by_line["Brown"]["confidence"] == "medium"  # State/Lake line alert (112148) sets ttim=1 on Brown
+    assert by_line["Brown"]["confidence"] == "high"  # State/Lake closure (112148) is about State/Lake, not Clark/Lake
+    assert "112148" not in {a["id"] for a in res["alerts"]}
     assert by_line["Orange"]["action"] == "wait"
     assert by_line["Orange"]["confidence"] == "low"  # delayed
     assert by_line["Pink"]["action"] == "none"  # schedule_fault excluded
@@ -1350,3 +1351,85 @@ def test_mcp_when_to_leave_returns_tool_error_on_bad_input(http):
     _, result = _mcp_call("when_to_leave", {})
     assert result.is_error
     assert "Give a station, bus_stop, or origin" in result.content[0].text
+
+
+# -- review fixes (2026-12-04) -----------------------------------------------------------------
+
+
+def test_due_bus_with_future_observation_is_not_pushed_later(http):
+    # At 08:00 a DUE bus stamped 08:02 (within tolerated skew), no prdtm: never "wait 2 min".
+    payload = {
+        "bustime-response": {
+            "prd": [
+                {
+                    "tmstmp": "20261130 08:02:00",
+                    "typ": "A",
+                    "stpnm": "Clark & Division",
+                    "stpid": "1850",
+                    "vid": "4001",
+                    "rt": "22",
+                    "rtdir": "Southbound",
+                    "des": "Harrison",
+                    "prdtm": "",
+                    "dly": False,
+                    "dyn": 0,
+                    "prdctdn": "DUE",
+                }
+            ]
+        }
+    }
+    http.add("/getpredictions", payload)
+    now_dt = datetime(2026, 11, 30, 8, 0, 0, tzinfo=timeutil.CHICAGO)
+    res = leave.when_to_leave(bus_stop="1850", walk_minutes=0, buffer_minutes=0, include_alerts=False, now=now_dt)
+    dep = res["recommendations"][0]["departures"][0]
+    assert dep["arrives_in_minutes"] == 0
+    assert res["recommendations"][0]["action"] != "wait"
+
+
+def test_named_terminus_abstains_on_row_without_destination(http):
+    # Blue trDr=5 carries UIC-Halsted short turns: a row with no destNm must not count as Forest Park.
+    http.add(
+        "/ttarrivals.aspx",
+        _train_payload(
+            [_make_eta(sta_id="40380", stp_id="30375", sta_nm="Clark/Lake", rn="221", rt="Blue", dest_nm="", tr_dr="5", arr_t="2026-11-30T08:08:00")]
+        ),
+    )
+    now_dt = datetime(2026, 11, 30, 8, 0, 0, tzinfo=timeutil.CHICAGO)
+    res = leave.when_to_leave("Clark/Lake", line="blue", to="Forest Park", walk_minutes=2, include_alerts=False, now=now_dt)
+    assert all(g.get("recommended") is None for g in res["recommendations"])
+
+
+def test_state_lake_closure_not_shown_at_other_stations(http):
+    http.add("/ttarrivals.aspx", _train_payload([_make_eta()]))  # Brown at Damen
+    http.add("/alerts.aspx", load("alerts.json"))
+    res = leave.when_to_leave("Damen", line="brown", walk_minutes=2, now=datetime(2026, 11, 30, 8, 0, tzinfo=timeutil.CHICAGO))
+    assert "112148" not in {a["id"] for a in res["alerts"]}
+
+
+def test_cli_table_hides_already_departed_rows(http):
+    http.add(
+        "/ttarrivals.aspx",
+        _train_payload(
+            [
+                _make_eta(rn="401", prdt="2026-11-30T07:59:00", arr_t="2026-11-30T07:59:48"),
+                _make_eta(rn="402", prdt="2026-11-30T07:59:00", arr_t="2026-11-30T08:12:00"),
+            ]
+        ),
+    )
+    now_dt = datetime(2026, 11, 30, 8, 0, 0, tzinfo=timeutil.CHICAGO)
+    res = leave.when_to_leave("Damen", line="brown", walk_minutes=2, include_alerts=False, now=now_dt)
+    assert any(d["arrives_in_minutes"] < 0 for d in res["recommendations"][0]["departures"])  # kept in JSON
+    out = cli.fmt_leave(res)
+    assert "-0.2 min" not in out and "12 min" in out
+
+
+def test_data_dir_falls_back_to_legacy_chitransit_dir(tmp_path, monkeypatch):
+    from chicago_transit import config
+
+    monkeypatch.delenv("CHICAGO_TRANSIT_HOME", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert config.data_dir() == tmp_path / "chicago-transit"
+    (tmp_path / "chitransit").mkdir()
+    assert config.data_dir() == tmp_path / "chitransit"
+    (tmp_path / "chicago-transit").mkdir()
+    assert config.data_dir() == tmp_path / "chicago-transit"
