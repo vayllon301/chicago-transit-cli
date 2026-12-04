@@ -5,3 +5,4 @@ BNSF, A1, BNSF_BN1299_V1_A, Aurora, , BNSF_OB_1,  0
 UP-N, A1, UP-N_UN301_V1_A, Waukegan, , UPN_OB_1,  0
 MD-N, A1, MD-N_MN2101_V1_A, Fox Lake, , MDN_OB_1,  0
 BNSF, X1, BNSF_BN1401_V1_X, Aurora, , BNSF_OB_1,  0
+BNSF, A1, BNSF_BN1203_V1_A, Aurora, , BNSF_OB_1,  0

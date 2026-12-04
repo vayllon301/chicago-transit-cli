@@ -15,10 +15,11 @@ import io
 import json
 import re
 import shutil
+import tempfile
 import threading
 import zipfile
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from pathlib import Path
 from typing import Any, Callable
@@ -123,46 +124,52 @@ def _meta() -> dict[str, Any]:
 
 def sync() -> dict[str, Any]:
     """Download Metra's static GTFS and keep only the tables this module reads."""
+    base = config.data_dir()
+    base.mkdir(parents=True, exist_ok=True)
     target = metra_dir()
-    zip_path = config.data_dir() / "metra_schedule.zip"
-    staging = config.data_dir() / "metra.partial"
-    headers = net.download(STATIC_URL, zip_path, service=SERVICE)
+    work = Path(tempfile.mkdtemp(prefix="metra-sync-", dir=base))  # private to this refresh
+    zip_path = work / "schedule.zip"
+    staging = work / "metra"
     try:
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
-        with zipfile.ZipFile(zip_path) as zf:
-            names = {Path(n).name: n for n in zf.namelist()}
-            missing = [n for n in KEEP if n not in names]
-            if missing:
-                raise UpstreamError(SERVICE, f"the schedule zip has no {', '.join(missing)}")
-            for name in KEEP:
-                with zf.open(names[name]) as member:
-                    data = member.read(MAX_MEMBER_BYTES + 1)
-                if len(data) > MAX_MEMBER_BYTES:
-                    raise UpstreamError(SERVICE, f"{name} in the schedule zip is too large")
-                (staging / name).write_bytes(data)
+        headers = net.download(STATIC_URL, zip_path, service=SERVICE)
+        staging.mkdir()
+        try:
+            with zipfile.ZipFile(zip_path) as zf:
+                names = {Path(n).name: n for n in zf.namelist()}
+                missing = [n for n in KEEP if n not in names]
+                if missing:
+                    raise UpstreamError(SERVICE, f"the schedule zip has no {', '.join(missing)}")
+                for name in KEEP:
+                    with zf.open(names[name]) as member:
+                        data = member.read(MAX_MEMBER_BYTES + 1)
+                    if len(data) > MAX_MEMBER_BYTES:
+                        raise UpstreamError(SERVICE, f"{name} in the schedule zip is too large")
+                    (staging / name).write_bytes(data)
+        except zipfile.BadZipFile:
+            raise UpstreamError(SERVICE, "the schedule download was not a zip file") from None
         meta = {
             "source": STATIC_URL,
             "last_modified": headers.get("last-modified"),
             "synced_at": timeutil.iso(timeutil.now()),
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
-        _check_tables(staging)
-        shutil.rmtree(target, ignore_errors=True)
+        _load_checked(staging)  # refuse a schedule that would not parse, before it replaces a working copy
+        old = work / "previous"
+        if target.exists():
+            target.replace(old)
         staging.replace(target)
-    except zipfile.BadZipFile:
-        raise UpstreamError(SERVICE, "the schedule download was not a zip file") from None
     finally:
-        zip_path.unlink(missing_ok=True)
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
     reset()
     idx = index()
     return {"path": str(target), **meta, "stations": len(idx.stops), "trips": len(idx.trips)}
 
 
-def _check_tables(folder: Path) -> None:
-    """Refuse a schedule that would not parse, before it replaces a working copy."""
-    _Index.load(folder)
+def _load_checked(folder: Path) -> _Index:
+    try:
+        return _Index.load(folder)
+    except (OSError, UnicodeDecodeError, csv.Error, KeyError) as exc:
+        raise UpstreamError(SERVICE, f"could not read the schedule ({type(exc).__name__})") from None
 
 
 RETRY_AFTER = timedelta(minutes=10)
@@ -353,8 +360,10 @@ class _Index:
             except (KeyError, ValueError):
                 continue
             idx.exceptions.setdefault(d, {})[r.get("service_id", "")] = _int(r.get("exception_type", ""))
-        if not idx.stops or not idx.trips:
-            raise UpstreamError(SERVICE, "the schedule has no stations or trips")
+        if not idx.stops or not idx.trips or not idx.by_stop:
+            raise UpstreamError(SERVICE, "the schedule has no stations, trips or stop times")
+        if not idx.calendar and not idx.exceptions:
+            raise UpstreamError(SERVICE, "the schedule has no service calendar")
         return idx
 
     def active_services(self, d: date) -> set[str]:
@@ -416,32 +425,39 @@ class _Index:
 
 
 _index: _Index | None = None
+_index_gen: Any = None
 _lock = threading.Lock()
 
 
 def reset() -> None:
-    global _index, _last_failure
+    global _index, _index_gen, _last_failure
     with _lock:
         _index = None
+        _index_gen = None
         _last_failure = None
 
 
 def index() -> _Index:
-    global _index
+    """The parsed schedule, reloaded when another process publishes a newer copy."""
+    global _index, _index_gen
     with _lock:
-        if _index is None:
-            if not available():
-                raise NotFound("Metra's schedule is not downloaded. Run `chicago-transit sync --metra`.")
-            try:
-                _index = _Index.load(metra_dir())
-            except (OSError, UnicodeDecodeError, csv.Error) as exc:
-                raise UpstreamError(SERVICE, f"could not read the saved schedule ({type(exc).__name__}); run `chicago-transit sync --metra`") from None
+        if not available():
+            raise NotFound("Metra's schedule is not downloaded. Run `chicago-transit sync --metra`.")
+        gen = _meta().get("synced_at")
+        if _index is None or gen != _index_gen:
+            _index = _load_checked(metra_dir())
+            _index_gen = gen
         return _index
 
 
 def _service_start(d: date) -> datetime:
-    """GTFS times count from noon minus 12 hours, which is midnight except on DST days."""
-    return datetime.combine(d, dtime(12), tzinfo=timeutil.CHICAGO) - timedelta(hours=12)
+    """GTFS times count from noon minus 12 hours (midnight except on DST days), in UTC."""
+    noon = datetime.combine(d, dtime(12), tzinfo=timeutil.CHICAGO).astimezone(timezone.utc)
+    return noon - timedelta(hours=12)
+
+
+def _local(dt: datetime) -> str | None:
+    return timeutil.iso(dt.astimezone(timeutil.CHICAGO))
 
 
 # -- realtime ---------------------------------------------------------------------------------
@@ -481,16 +497,32 @@ def _text(translated: rt.TranslatedString) -> str:
 
 def _event_time(event: rt.TripUpdate.StopTimeEvent, scheduled: datetime) -> datetime | None:
     if event.HasField("time") and event.time > 0:
-        return timeutil.from_unix(event.time)
+        return datetime.fromtimestamp(event.time, tz=timezone.utc)
     if event.HasField("delay"):
         return scheduled + timedelta(seconds=event.delay)
     return None
 
 
-def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[datetime | None, bool]:
-    """Expected departure at stop i, and whether the stop is skipped. None means no estimate."""
+def _realtime_skips(trip: Trip, tu: rt.TripUpdate | None) -> set[str]:
+    if tu is None:
+        return set()
+    return {
+        stu.stop_id for stu in tu.stop_time_update
+        if stu.stop_id and stu.schedule_relationship == rt.TripUpdate.StopTimeUpdate.SKIPPED
+    }
+
+
+NO_DATA = "no_data"
+SKIPPED = "skipped"
+
+
+def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[datetime | None, str | None]:
+    """Expected departure (UTC) at stop i, or None with a reason: SKIPPED, NO_DATA, or None
+    (no estimate at all, which Metra says means on schedule)."""
     position = {st.stop_id: j for j, st in enumerate(trip.times)}
+    sr = rt.TripUpdate.StopTimeUpdate
     delay: float | None = tu.delay if tu.HasField("delay") else None
+    nodata = False
     for stu in tu.stop_time_update:
         j = position.get(stu.stop_id) if stu.stop_id else None
         if j is None and stu.HasField("stop_sequence"):
@@ -498,16 +530,22 @@ def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[da
         if j is None or j > i:
             continue
         st = trip.times[j]
+        if stu.schedule_relationship == sr.NO_DATA:
+            delay = None  # no prediction from here on until a later stop gives one
+            nodata = True
+            if j == i:
+                return None, NO_DATA
+            continue
         if j == i:
-            if stu.schedule_relationship == rt.TripUpdate.StopTimeUpdate.SKIPPED:
-                return None, True
+            if stu.schedule_relationship == sr.SKIPPED:
+                return None, SKIPPED
             for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
                 if stu.HasField(name):
                     when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
                     if when is not None:
                         if name == "arrival":  # carry the arrival delay to the departure
                             when += timedelta(seconds=st.departure - st.arrival)
-                        return when, False
+                        return when, None
         else:
             # An update for an earlier stop carries its delay forward (GTFS-Realtime propagation).
             for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
@@ -515,10 +553,11 @@ def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[da
                     when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
                     if when is not None:
                         delay = (when - (base + timedelta(seconds=sched))).total_seconds()
+                        nodata = False
                         break
     if delay is None:
-        return None, False
-    return base + timedelta(seconds=trip.times[i].departure + delay), False
+        return None, NO_DATA if nodata else None
+    return base + timedelta(seconds=trip.times[i].departure + delay), None
 
 
 def _status(canceled: bool, skipped: bool, live: bool, delay_min: int | None) -> str:
@@ -536,20 +575,26 @@ def _status(canceled: bool, skipped: bool, live: bool, delay_min: int | None) ->
 # -- public queries ---------------------------------------------------------------------------
 
 
-def _to_filter(idx: _Index, to: str | None) -> Callable[[Trip, int], bool] | None:
+def _to_filter(idx: _Index, to: str | None) -> Callable[[Trip, int, set[str]], bool] | None:
+    """Predicate on (trip, boarding index, stops skipped in realtime)."""
     if not to or not to.strip():
         return None
     n = _norm(to)
     if n in ("inbound", "in", "chicago", "downtown", "loop", "the loop"):
-        return lambda trip, i: trip.direction == INBOUND
+        return lambda trip, i, skips: trip.direction == INBOUND
     if n in ("outbound", "out", "suburbs"):
-        return lambda trip, i: trip.direction is not None and trip.direction != INBOUND
+        return lambda trip, i, skips: trip.direction is not None and trip.direction != INBOUND
     targets = {s.stop_id for s in idx.match_stations(to)}
     if targets:
-        return lambda trip, i: any(st.stop_id in targets and st.dropoff != 1 for st in trip.times[i + 1:])
+        return lambda trip, i, skips: any(
+            st.stop_id in targets and st.dropoff != 1 and st.stop_id not in skips for st in trip.times[i + 1:]
+        )
     if any(n in _norm(t.headsign) for t in idx.trips.values()):
-        return lambda trip, i: n in _norm(trip.headsign)
+        return lambda trip, i, skips: n in _norm(trip.headsign)
     raise NotFound(f"No Metra station or destination matches {to!r}. Use a station name, 'inbound' or 'outbound'.")
+
+
+LOOKBACK = timedelta(hours=3)  # a late train scheduled this long ago may still be coming
 
 
 def departures(
@@ -566,13 +611,20 @@ def departures(
     idx = index()
     route = idx.resolve_line(line) if line else None
     stop = idx.resolve_station(station, route)
-    now = now or timeutil.now()
+    now_utc = (now or timeutil.now()).astimezone(timezone.utc)
     limit = max(1, min(int(limit), 30))
     window = timedelta(minutes=max(10, min(int(window_minutes), 24 * 60)))
+    horizon = now_utc + window
     keep = _to_filter(idx, to)
 
+    # Service days whose trips can depart inside [now - LOOKBACK, horizon]; times run past 24:00,
+    # so the day before the earliest one counts too.
+    first = (now_utc - LOOKBACK).astimezone(timeutil.CHICAGO).date() - timedelta(days=1)
+    last = horizon.astimezone(timeutil.CHICAGO).date()
+    days = [first + timedelta(days=k) for k in range((last - first).days + 1)]
+
     rows: list[dict[str, Any]] = []
-    for d in (now.date() - timedelta(days=1), now.date()):
+    for d in days:
         services = idx.active_services(d)
         base = _service_start(d)
         for trip_id, i in idx.by_stop.get(stop.stop_id, ()):
@@ -583,14 +635,12 @@ def departures(
             if i == len(trip.times) - 1 or st.pickup == 1:
                 continue  # the train ends here, or does not pick up
             scheduled = base + timedelta(seconds=st.departure)
-            # Keep trains scheduled up to an hour ago: a late train may still be coming.
-            if not (now - timedelta(minutes=60) <= scheduled <= now + window):
+            if not (now_utc - LOOKBACK <= scheduled <= horizon):
                 continue
-            if keep and not keep(trip, i):
-                continue
-            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled})
+            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled, "date": d})
 
-    updates: dict[str, rt.TripUpdate] = {}
+    dated: dict[tuple[str, str], rt.TripUpdate] = {}
+    undated: dict[str, rt.TripUpdate] = {}
     live_feed = False
     as_of = None
     if config.metra_key():
@@ -600,7 +650,11 @@ def departures(
             live_feed = True
             for entity in msg.entity:
                 if entity.HasField("trip_update") and entity.trip_update.trip.trip_id:
-                    updates[entity.trip_update.trip.trip_id] = entity.trip_update
+                    tu = entity.trip_update
+                    if tu.trip.start_date:
+                        dated[(tu.trip.trip_id, tu.trip.start_date)] = tu
+                    else:
+                        undated[tu.trip.trip_id] = tu
         except ChicagoTransitError as exc:
             notes.append(f"Live Metra data unavailable, showing the timetable: {exc}")
     else:
@@ -608,28 +662,39 @@ def departures(
             f"Times are Metra's timetable. Set {config.METRA_KEY_ENV} ({config.METRA_KEY_URL}) for live delays "
             "and cancellations."
         )
+    instances: dict[str, int] = {}
+    for row in rows:
+        instances[row["trip"].trip_id] = instances.get(row["trip"].trip_id, 0) + 1
 
-    out: list[dict[str, Any]] = []
+    out: list[tuple[datetime, dict[str, Any]]] = []
     for row in rows:
         trip: Trip = row["trip"]
         st = trip.times[row["i"]]
         scheduled: datetime = row["scheduled"]
-        tu = updates.get(trip.trip_id)
+        tu = dated.get((trip.trip_id, row["date"].strftime("%Y%m%d")))
+        if tu is None and instances[trip.trip_id] == 1:
+            tu = undated.get(trip.trip_id)  # an undated update only fits an unambiguous trip instance
+        if keep and not keep(trip, row["i"], _realtime_skips(trip, tu)):
+            continue
         canceled = skipped = False
-        expected: datetime | None = scheduled
+        expected: datetime = scheduled
         live = tu is not None
         if tu is not None:
             if tu.trip.schedule_relationship == rt.TripDescriptor.CANCELED:
                 canceled = True
             else:
-                estimate, skipped = _expected(trip, row["i"], row["base"], tu)
+                estimate, reason = _expected(trip, row["i"], row["base"], tu)
+                skipped = reason == SKIPPED
+                if reason == NO_DATA:
+                    live = False  # the feed says it has no prediction here: show the timetable
                 expected = estimate or scheduled  # Metra: no estimate means on schedule
-        if expected < now - timedelta(minutes=1) and not canceled:
-            continue  # already gone
-        if canceled and scheduled < now - timedelta(minutes=5):
-            continue
-        delay_min = round((expected - scheduled).total_seconds() / 60) if live and not canceled else None
-        minutes = max(0, round((expected - now).total_seconds() / 60))
+        if canceled or skipped:
+            if scheduled < now_utc - timedelta(minutes=5) or scheduled > horizon:
+                continue
+        elif expected < now_utc - timedelta(minutes=1) or expected > horizon:
+            continue  # already gone, or outside the window once delays are applied
+        gone = canceled or skipped
+        delay_min = round((expected - scheduled).total_seconds() / 60) if live and not gone else None
         item = {
             "train": train_number(trip.trip_id),
             "trip_id": trip.trip_id,
@@ -637,9 +702,9 @@ def departures(
             "line_name": idx.line_name(trip.route),
             "destination": trip.headsign or idx.stops[trip.times[-1].stop_id].name,
             "direction": "inbound" if trip.direction == INBOUND else "outbound" if trip.direction is not None else None,
-            "scheduled": timeutil.iso(scheduled),
-            "expected": None if canceled else timeutil.iso(expected),
-            "minutes": None if canceled else minutes,
+            "scheduled": _local(scheduled),
+            "expected": None if gone else _local(expected),
+            "minutes": None if gone else max(0, round((expected - now_utc).total_seconds() / 60)),
             "delay_minutes": delay_min,
             "live": live,
             "canceled": canceled,
@@ -647,17 +712,18 @@ def departures(
             "flag_stop": st.pickup == 3,
             "status": _status(canceled, skipped, live, delay_min),
         }
-        out.append(item)
-    out.sort(key=lambda x: (x["expected"] or x["scheduled"]))
-    if live_feed and not any(x["live"] for x in out) and out:
+        out.append((scheduled if gone else expected, item))
+    out.sort(key=lambda pair: pair[0])
+    items = [item for _, item in out]
+    if live_feed and items and not any(x["live"] for x in items):
         notes.append("No live updates for these trains yet; Metra reports trains once they start running.")
-    if not out:
+    if not items:
         notes.append(f"No Metra departures from {stop.name} in the next {int(window.total_seconds() // 60)} minutes.")
     return {
         "station": stop.summary(),
-        "as_of": timeutil.iso(now),
+        "as_of": _local(now_utc),
         "feed_time": as_of,
-        "departures": out[:limit],
+        "departures": items[:limit],
         "notes": notes,
     }
 
@@ -697,6 +763,23 @@ def trains(line: str | None = None) -> dict[str, Any]:
     return {"line": route, "feed_time": _feed_time(msg), "trains": out, "notes": notes}
 
 
+def _selector_matches(idx: _Index, ie: rt.EntitySelector, route: str | None, stop: Stop | None) -> bool:
+    """One informed_entity selector against the requested line and/or station (all must hold)."""
+    if not ie.route_id and not ie.stop_id:
+        return True  # agency-wide
+    if route:
+        if ie.route_id and ie.route_id != route:
+            return False
+        if not ie.route_id and ie.stop_id and route not in (idx.stops[ie.stop_id].lines if ie.stop_id in idx.stops else []):
+            return False
+    if stop:
+        if ie.stop_id and ie.stop_id != stop.stop_id:
+            return False
+        if not ie.stop_id and ie.route_id not in stop.lines:
+            return False
+    return True
+
+
 def alerts(
     line: str | None = None,
     station: str | None = None,
@@ -721,13 +804,7 @@ def alerts(
             continue
         routes = sorted({ie.route_id for ie in a.informed_entity if ie.route_id})
         stops = sorted({ie.stop_id for ie in a.informed_entity if ie.stop_id})
-        if route and routes and route not in routes:
-            continue
-        if route and not routes and stops and not any(route in idx.stops[s].lines for s in stops if s in idx.stops):
-            continue
-        if stop and stops and stop.stop_id not in stops:
-            continue
-        if stop and not stops and routes and not set(routes) & set(stop.lines):
+        if (route or stop) and not any(_selector_matches(idx, ie, route, stop) for ie in a.informed_entity):
             continue
         starts = [s for s, _ in periods if s]
         ends = [e for _, e in periods if e]
@@ -786,4 +863,15 @@ def find_stations(
 
 
 def stations_near(lat: float, lon: float, radius_m: float = 1500, limit: int = 5) -> list[dict[str, Any]]:
-    return find_stations(lat=lat, lon=lon, radius_m=radius_m, limit=limit)["stations"]
+    """Metra stations near a point from the schedule already on disk; never downloads."""
+    idx = index()
+    rows = []
+    for s in idx.stops.values():
+        dist = geo.distance_m(lat, lon, s.lat, s.lon)
+        if dist <= radius_m:
+            item = s.summary()
+            item.pop("descriptive_name")
+            item["distance_m"] = round(dist)
+            rows.append(item)
+    rows.sort(key=lambda r: r["distance_m"])
+    return rows[:limit]

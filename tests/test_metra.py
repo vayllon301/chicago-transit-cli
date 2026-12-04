@@ -12,7 +12,7 @@ import pytest
 from google.transit import gtfs_realtime_pb2 as rt
 from mcp import Client
 
-from chicago_transit import cli, compact, metra, places, timeutil
+from chicago_transit import cli, compact, metra, net, places, timeutil
 from chicago_transit.errors import Ambiguous, MissingAPIKey, NotFound, UpstreamError
 from chicago_transit.mcp_server import server
 
@@ -82,7 +82,7 @@ def metra_key(monkeypatch):
 
 def test_sync_reads_metra_csv_with_spaces(schedule):
     result = metra.sync()
-    assert result["stations"] == 9 and result["trips"] == 6
+    assert result["stations"] == 9 and result["trips"] == 7
     idx = metra.index()
     assert idx.stops["CUS"].lines == ["BNSF", "MD-N"]
     assert idx.trips["BNSF_BN1200_V4_A"].direction == 1
@@ -353,6 +353,7 @@ def test_mcp_metra_tools(schedule, monkeypatch):
 
 
 def test_nearby_lists_metra_stations(schedule):
+    metra.sync()
     r = places.nearby(41.8789, -87.6359, radius_m=600, include_divvy=False, include_bus=False)
     assert [s["stop_id"] for s in r["metra_stations"]] == ["CUS", "OTC"]
     assert compact.nearby(r)["metra_stations"][0] == {"id": "CUS", "name": "Chicago Union Station", "lines": ["BNSF", "MD-N"], "dist_m": r["metra_stations"][0]["distance_m"]}
@@ -366,3 +367,104 @@ def test_cli_metra_departures(schedule, monkeypatch, capsys):
     assert cli.main(["--compact", "metra", "dep", "CUS"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["departures"][0]["live"] is False
+
+
+# -- review regressions -----------------------------------------------------------------------
+
+
+def test_window_crossing_midnight_includes_next_service_day(schedule):
+    # 00:15 belongs to Tuesday's service day; 24:30 (00:30) to Monday's.
+    r = metra.departures("CUS", now=at(23, 50))
+    assert [d["train"] for d in r["departures"]] == ["1203", "1299"]
+    assert r["departures"][0]["scheduled"] == "2026-12-08T00:15:00-06:00"
+
+
+def test_dated_update_only_applies_to_its_service_day(schedule, metra_key):
+    tue = trip_update("BNSF_BN1201_V2_A", canceled=True)
+    tue.trip_update.trip.start_date = "20261208"
+    schedule.add("/tripupdates", feed(tue))
+    d = {x["train"]: x for x in metra.departures("CUS", now=at(6, 50))["departures"]}["1201"]
+    assert d["canceled"] is False and d["live"] is False
+    mon = trip_update("BNSF_BN1201_V2_A", canceled=True)
+    mon.trip_update.trip.start_date = "20261207"
+    schedule.add("/tripupdates", feed(mon))
+    net.clear_cache()
+    d = {x["train"]: x for x in metra.departures("CUS", now=at(6, 50))["departures"]}["1201"]
+    assert d["canceled"] is True
+
+
+def test_service_day_anchor_on_dst_change():
+    # 2026-11-01: clocks fall back at 02:00, so noon minus 12 h is 01:00 CDT, and 06:00 is wall time.
+    base = metra._service_start(datetime(2026, 11, 1).date())
+    assert metra._local(base + timedelta(hours=6)) == "2026-11-01T06:00:00-06:00"
+    assert metra._local(base) == "2026-11-01T01:00:00-05:00"
+
+
+def test_no_data_stop_does_not_inherit_upstream_delay(schedule, metra_key):
+    e = trip_update("BNSF_BN1201_V2_A", ("CUS", "delay", 300))
+    stu = e.trip_update.stop_time_update.add()
+    stu.stop_id = "BNWESTERN"
+    stu.schedule_relationship = rt.TripUpdate.StopTimeUpdate.NO_DATA
+    schedule.add("/tripupdates", feed(e))
+    d = metra.departures("Western Avenue", to="outbound", now=at(7, 0))["departures"][0]
+    assert d["live"] is False and d["status"] == "scheduled" and d["expected"] == "2026-12-07T07:08:00-06:00"
+
+
+def test_skipped_boarding_and_skipped_destination(schedule, metra_key):
+    schedule.add("/tripupdates", feed(trip_update("BNSF_BN1201_V2_A", ("BNWESTERN", "skip", None), ("AURORA", "skip", None))))
+    d = metra.departures("Western Avenue", to="outbound", now=at(7, 0))["departures"][0]
+    assert d["skipped"] is True and d["minutes"] is None and d["expected"] is None
+    trains = [x["train"] for x in metra.departures("CUS", to="Aurora", now=at(6, 50))["departures"]]
+    assert "1201" not in trains
+
+
+def test_window_applies_to_expected_time(schedule, metra_key):
+    # Scheduled 07:00, now expected 09:15: inside a 3-hour lookback, outside a 60-minute window.
+    schedule.add("/tripupdates", feed(trip_update("BNSF_BN1201_V2_A", ("CUS", "delay", 135 * 60))))
+    near = metra.departures("CUS", now=at(6, 50), window_minutes=60)["departures"]
+    assert "1201" not in [d["train"] for d in near]
+    late = metra.departures("CUS", now=at(9, 0), window_minutes=60)["departures"]
+    assert [d["train"] for d in late] == ["1201"] and late[0]["minutes"] == 15
+
+
+def test_index_follows_a_newer_published_schedule(schedule):
+    metra.sync()
+    first = metra.index()
+    meta_path = metra.metra_dir() / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta["synced_at"] = timeutil.iso(timeutil.now() + timedelta(seconds=1))
+    meta_path.write_text(json.dumps(meta))
+    assert metra.index() is not first
+
+
+def test_schedule_without_stop_times_is_refused(schedule):
+    metra.sync()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for f in sorted(FIXTURES.iterdir()):
+            text = f.read_text(encoding="utf-8")
+            if f.name == "stop_times.txt":
+                text = text.splitlines()[0] + "\n"
+            zf.writestr(f.name, text)
+    schedule.add("/gtfs/schedule.zip", httpx.Response(200, content=buf.getvalue()))
+    with pytest.raises(UpstreamError, match="stop times"):
+        metra.sync()
+    assert metra.index().trips["BNSF_BN1201_V2_A"].times
+
+
+def test_alert_selectors_match_independently(schedule, metra_key, monkeypatch):
+    monkeypatch.setattr(metra.timeutil, "now", lambda: at(8, 0))
+    e = rt.FeedEntity(id="mixed")
+    e.alert.header_text.translation.add(text="BNSF delays; Clybourn platform closed", language="en")
+    e.alert.informed_entity.add(route_id="BNSF")
+    e.alert.informed_entity.add(stop_id="CLYBOURN")
+    schedule.add("/alerts", feed(e))
+    assert [a["id"] for a in metra.alerts(station="Naperville")["alerts"]] == ["mixed"]
+    assert [a["id"] for a in metra.alerts(line="UP-N")["alerts"]] == ["mixed"]
+    assert metra.alerts(station="Ogilvie")["alerts"] == []
+
+
+def test_nearby_never_downloads_the_schedule(http):
+    r = places.nearby(41.8789, -87.6359, radius_m=600, include_divvy=False, include_bus=False)
+    assert "metra_stations" not in r and any("sync --metra" in n for n in r["notes"])
+    assert not any(q.url.path.endswith("schedule.zip") for q in http.requests)
