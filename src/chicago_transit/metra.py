@@ -107,32 +107,52 @@ _STOP_STATUS = {0: "arriving at", 1: "stopped at", 2: "heading to"}
 
 
 def metra_dir() -> Path:
+    """Holds one folder per published schedule (gen-*) and a `current` file naming the live one."""
     return config.data_dir() / "metra"
 
 
+_GEN = re.compile(r"^gen-[A-Za-z0-9_]+$")
+
+
+def _current_dir() -> Path | None:
+    try:
+        name = (metra_dir() / "current").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return metra_dir() / name if _GEN.match(name) else None
+
+
 def available() -> bool:
-    return all((metra_dir() / name).exists() for name in KEEP)
+    folder = _current_dir()
+    return folder is not None and all((folder / name).exists() for name in KEEP)
 
 
 def _meta() -> dict[str, Any]:
+    folder = _current_dir()
+    if folder is None:
+        return {}
     try:
-        meta = json.loads((metra_dir() / "meta.json").read_text(encoding="utf-8"))
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return meta if isinstance(meta, dict) else {}
 
 
 def sync() -> dict[str, Any]:
-    """Download Metra's static GTFS and keep only the tables this module reads."""
-    base = config.data_dir()
-    base.mkdir(parents=True, exist_ok=True)
-    target = metra_dir()
-    work = Path(tempfile.mkdtemp(prefix="metra-sync-", dir=base))  # private to this refresh
-    zip_path = work / "schedule.zip"
-    staging = work / "metra"
+    """Download Metra's static GTFS, keep the tables this module reads, and publish it.
+
+    Each download goes to its own gen-* folder; switching the one-line `current` file with an
+    atomic rename publishes it, so readers see the old schedule or the new one, never neither.
+    The previous generation is kept for readers still loading it; older ones are removed.
+    """
+    root = metra_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    previous = _current_dir()
+    gen = Path(tempfile.mkdtemp(prefix="gen-", dir=root))
+    published = False
     try:
+        zip_path = gen / "schedule.zip"
         headers = net.download(STATIC_URL, zip_path, service=SERVICE)
-        staging.mkdir()
         try:
             with zipfile.ZipFile(zip_path) as zf:
                 names = {Path(n).name: n for n in zf.namelist()}
@@ -144,30 +164,31 @@ def sync() -> dict[str, Any]:
                         data = member.read(MAX_MEMBER_BYTES + 1)
                     if len(data) > MAX_MEMBER_BYTES:
                         raise UpstreamError(SERVICE, f"{name} in the schedule zip is too large")
-                    (staging / name).write_bytes(data)
+                    (gen / name).write_bytes(data)
         except zipfile.BadZipFile:
             raise UpstreamError(SERVICE, "the schedule download was not a zip file") from None
+        zip_path.unlink()
         meta = {
             "source": STATIC_URL,
             "last_modified": headers.get("last-modified"),
             "synced_at": timeutil.iso(timeutil.now()),
         }
-        (staging / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
-        _load_checked(staging)  # refuse a schedule that would not parse, before it replaces a working copy
-        old = work / "previous"
-        if target.exists():
-            target.replace(old)
-        try:
-            staging.replace(target)
-        except OSError:
-            if old.exists() and not target.exists():
-                old.replace(target)  # put the working copy back before the work dir is removed
-            raise
+        (gen / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        _load_checked(gen)  # refuse a schedule that would not parse, before it is published
+        pointer = gen / "current.tmp"
+        pointer.write_text(gen.name, encoding="utf-8")
+        pointer.replace(root / "current")
+        published = True
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if not published:
+            shutil.rmtree(gen, ignore_errors=True)
+    keep = {gen.name} | ({previous.name} if previous is not None else set())
+    for old in root.glob("gen-*"):
+        if old.name not in keep:
+            shutil.rmtree(old, ignore_errors=True)
     reset()
     idx = index()
-    return {"path": str(target), **meta, "stations": len(idx.stops), "trips": len(idx.trips)}
+    return {"path": str(gen), **meta, "stations": len(idx.stops), "trips": len(idx.trips)}
 
 
 def _load_checked(folder: Path) -> _Index:
@@ -449,12 +470,12 @@ def index() -> _Index:
     """The parsed schedule, reloaded when another process publishes a newer copy."""
     global _index, _index_gen
     with _lock:
-        if not available():
+        folder = _current_dir()
+        if folder is None or not available():
             raise NotFound("Metra's schedule is not downloaded. Run `chicago-transit sync --metra`.")
-        gen = _meta().get("synced_at")
-        if _index is None or gen != _index_gen:
-            _index = _load_checked(metra_dir())
-            _index_gen = gen
+        if _index is None or folder.name != _index_gen:
+            _index = _load_checked(folder)
+            _index_gen = folder.name
         return _index
 
 
@@ -636,7 +657,7 @@ def departures(
     # so the day before the earliest one counts too.
     first = (now_utc - LOOKBACK).astimezone(timeutil.CHICAGO).date() - timedelta(days=1)
     last = horizon.astimezone(timeutil.CHICAGO).date()
-    days = [first + timedelta(days=k) for k in range((last - first).days + 1)]
+    days = {first + timedelta(days=k) for k in range((last - first).days + 1)}
 
     dated: dict[tuple[str, str], rt.TripUpdate] = {}
     undated: dict[str, rt.TripUpdate] = {}
@@ -662,9 +683,16 @@ def departures(
             "and cancellations."
         )
     updated = set(undated) | {trip_id for trip_id, _ in dated}
+    for _, start in dated:  # a live estimate may move a train from another service day into the window
+        try:
+            d = datetime.strptime(start, "%Y%m%d").date()
+        except ValueError:
+            continue
+        if first - timedelta(days=1) <= d <= last + timedelta(days=1):
+            days.add(d)
 
     rows: list[dict[str, Any]] = []
-    for d in days:
+    for d in sorted(days):
         services = idx.active_services(d)
         base = _service_start(d)
         for trip_id, i in idx.by_stop.get(stop.stop_id, ()):
@@ -677,13 +705,18 @@ def departures(
             scheduled = base + timedelta(seconds=st.departure)
             if scheduled < now_utc - LOOKBACK:
                 continue
-            if scheduled > horizon and trip.trip_id not in updated:
+            in_window = scheduled <= horizon
+            if not in_window and trip.trip_id not in updated:
                 continue  # beyond the window, unless a live estimate may bring it inside
-            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled, "date": d})
+            rows.append({"trip": trip, "i": i, "base": base, "scheduled": scheduled, "date": d, "in_window": in_window})
 
-    instances: dict[str, int] = {}
+    # An undated update names no service day: give it to the one run of that train inside the
+    # window, or, when none is inside, to the one run just beyond it. Ambiguity means no match.
+    inside: dict[str, int] = {}
+    beyond: dict[str, int] = {}
     for row in rows:
-        instances[row["trip"].trip_id] = instances.get(row["trip"].trip_id, 0) + 1
+        counts = inside if row["in_window"] else beyond
+        counts[row["trip"].trip_id] = counts.get(row["trip"].trip_id, 0) + 1
 
     out: list[tuple[datetime, dict[str, Any]]] = []
     for row in rows:
@@ -691,8 +724,11 @@ def departures(
         st = trip.times[row["i"]]
         scheduled: datetime = row["scheduled"]
         tu = dated.get((trip.trip_id, row["date"].strftime("%Y%m%d")))
-        if tu is None and instances[trip.trip_id] == 1:
-            tu = undated.get(trip.trip_id)  # an undated update only fits an unambiguous trip instance
+        if tu is None:
+            n_in = inside.get(trip.trip_id, 0)
+            fits = n_in == 1 if row["in_window"] else (n_in == 0 and beyond.get(trip.trip_id, 0) == 1)
+            if fits:
+                tu = undated.get(trip.trip_id)
         if keep and not keep(trip, row["i"], _realtime_skips(trip, tu)):
             continue
         canceled = skipped = False

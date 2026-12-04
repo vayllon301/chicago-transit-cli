@@ -154,7 +154,7 @@ def test_find_stations_near(schedule):
 
 def test_stale_schedule_is_used_when_refresh_fails(schedule, monkeypatch):
     metra.sync()
-    meta_path = metra.metra_dir() / "meta.json"
+    meta_path = metra._current_dir() / "meta.json"
     meta = json.loads(meta_path.read_text())
     meta["synced_at"] = timeutil.iso(timeutil.now() - timedelta(days=3))
     meta_path.write_text(json.dumps(meta))
@@ -429,12 +429,12 @@ def test_window_applies_to_expected_time(schedule, metra_key):
 
 def test_index_follows_a_newer_published_schedule(schedule):
     metra.sync()
-    first = metra.index()
-    meta_path = metra.metra_dir() / "meta.json"
-    meta = json.loads(meta_path.read_text())
-    meta["synced_at"] = timeutil.iso(timeutil.now() + timedelta(seconds=1))
-    meta_path.write_text(json.dumps(meta))
+    first, first_dir = metra.index(), metra._current_dir()
+    metra.sync()
+    metra.sync()
     assert metra.index() is not first
+    gens = sorted(p.name for p in metra.metra_dir().glob("gen-*"))
+    assert len(gens) == 2 and first_dir.name not in gens  # current + previous only
 
 
 def test_schedule_without_stop_times_is_refused(schedule):
@@ -492,10 +492,11 @@ def test_early_train_enters_the_window(schedule, metra_key):
 
 def test_failed_publish_keeps_previous_schedule(schedule, monkeypatch):
     metra.sync()
+    before = metra._current_dir()
     real = Path.replace
 
     def flaky(self, target):
-        if self.name == "metra" and self.parent.name.startswith("metra-sync-"):
+        if self.name == "current.tmp":
             raise OSError("disk full")
         return real(self, target)
 
@@ -503,12 +504,13 @@ def test_failed_publish_keeps_previous_schedule(schedule, monkeypatch):
     with pytest.raises(OSError):
         metra.sync()
     monkeypatch.setattr(Path, "replace", real)
-    assert metra.available() and metra.index().stops["CUS"]
+    assert metra._current_dir() == before and metra.available() and metra.index().stops["CUS"]
+    assert [p.name for p in metra.metra_dir().glob("gen-*")] == [before.name]  # failed generation removed
 
 
 def test_csv_row_with_extra_field_is_ignored_not_fatal(schedule, tmp_path):
     metra.sync()
-    path = metra.metra_dir() / "stops.txt"
+    path = metra._current_dir() / "stops.txt"
     path.write_text(path.read_text() + "EXTRA, Extra Stop, ,41.9,-87.7,2, https://example.invalid,1, surplus\n")
     metra.reset()
     assert metra.index().stops["EXTRA"].name == "Extra Stop"
@@ -517,3 +519,18 @@ def test_csv_row_with_extra_field_is_ignored_not_fatal(schedule, tmp_path):
 def test_stations_near_clamps_limit(schedule):
     metra.sync()
     assert len(metra.stations_near(41.8789, -87.6359, radius_m=1000, limit=-1)) == 1
+
+
+def test_dated_update_brings_next_day_train_into_window(schedule, metra_key):
+    early = trip_update("BNSF_BN1203_V1_A", ("CUS", "time", unix(at(23, 58))))
+    early.trip_update.trip.start_date = "20261208"  # Tuesday's 00:15 train, predicted Monday 23:58
+    schedule.add("/tripupdates", feed(early))
+    r = metra.departures("CUS", now=at(23, 50), window_minutes=10)
+    assert [d["train"] for d in r["departures"]] == ["1203"] and r["departures"][0]["minutes"] == 8
+
+
+def test_undated_update_goes_to_the_run_inside_the_window(schedule, metra_key):
+    schedule.add("/tripupdates", feed(trip_update("BNSF_BN1201_V2_A", canceled=True)))
+    r = metra.departures("CUS", now=at(6, 50), window_minutes=24 * 60, limit=30)
+    runs = [d for d in r["departures"] if d["train"] == "1201"]
+    assert runs[0]["canceled"] is True  # Monday's 07:00; Tuesday's 07:00 is beyond the window
