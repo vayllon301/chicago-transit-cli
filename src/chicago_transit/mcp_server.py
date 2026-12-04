@@ -79,8 +79,12 @@ server = MCPServer(
 )
 
 T = TypeVar("T")
-READ = ToolAnnotations(read_only_hint=True, open_world_hint=True, idempotent_hint=True)
-LOCAL = ToolAnnotations(read_only_hint=True, open_world_hint=False, idempotent_hint=True)
+READ = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, open_world_hint=True, idempotent_hint=True
+)
+LOCAL = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, open_world_hint=False, idempotent_hint=True
+)
 
 LineName = Annotated[
     str | None,

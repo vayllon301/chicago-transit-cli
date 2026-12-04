@@ -53,6 +53,20 @@ def test_mcp_lists_tools_and_answers(http):
     assert http.params("/ttarrivals.aspx")[0]["rt"] == "Brn"
 
 
+def test_mcp_tools_declare_every_safety_hint():
+    async def go():
+        async with Client(server) as client:
+            return (await client.list_tools()).tools
+
+    for tool in asyncio.run(go()):
+        hints = tool.annotations
+        assert hints is not None, tool.name
+        assert hints.read_only_hint is True, tool.name
+        assert hints.destructive_hint is False, tool.name
+        assert hints.idempotent_hint is True, tool.name
+        assert hints.open_world_hint is not None, tool.name
+
+
 def test_mcp_errors_are_tool_errors(http):
     _, result = _call("train_arrivals", {"station": "western"})
     assert result.is_error
