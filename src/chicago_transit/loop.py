@@ -13,7 +13,7 @@ def _loop_alerts(raw: list[dict[str, Any]], downtown_ids: set[str]) -> list[dict
     served = lines.LOOP_LINES | lines.SUBWAY_LINES | {"Pexp"}
     picked = []
     for alert in raw:
-        svcs = alerts._services(alert)
+        svcs = alerts.services(alert)
         station_ids = {sid for kind, sid in svcs if kind == "T"}
         line_ids = {sid for kind, sid in svcs if kind == "R"}
         if station_ids:

@@ -22,7 +22,7 @@ class LocatedPlace:
     saved: config.SavedPlace | None = None
 
 
-def _resolve_pinned_station(
+def resolve_pinned_station(
     saved: config.SavedPlace, line: str | None = None
 ) -> tuple[stations.Station, stations.Stop | None]:
     assert saved.station is not None
@@ -42,6 +42,15 @@ def _resolve_pinned_station(
         raise
 
 
+def list_saved() -> dict[str, Any]:
+    entries = config.saved_places()
+    return {
+        "count": len(entries),
+        "aliases": sorted(entries),
+        "places": {name: entries[name].to_dict() for name in sorted(entries)},
+    }
+
+
 def resolve_location(where: str) -> LocatedPlace:
     """Resolve a location using the cascade: LAT,LON -> saved place -> 'L' station -> Nominatim."""
     text = where.strip()
@@ -59,45 +68,25 @@ def resolve_location(where: str) -> LocatedPlace:
     # 2. Saved favorite alias
     saved = config.get_place(text)
     if saved is not None:
-        pinned_station: stations.Station | None = None
-        pinned_stop: stations.Stop | None = None
-        if saved.station:
-            pinned_station, pinned_stop = _resolve_pinned_station(saved)
+        pinned_station, pinned_stop = resolve_pinned_station(saved) if saved.station else (None, None)
         if saved.lat is not None and saved.lon is not None:
+            lat, lon = saved.lat, saved.lon
             label = f"{saved.name} ({saved.address})" if saved.address else saved.name
-            return LocatedPlace(
-                lat=saved.lat,
-                lon=saved.lon,
-                label=label,
-                source="favorite",
-                station=pinned_station,
-                stop=pinned_stop,
-                saved=saved,
-            )
-        if saved.address:
+        elif saved.address:
             hit = geocode.geocode(saved.address)
-            return LocatedPlace(
-                lat=hit.lat,
-                lon=hit.lon,
-                label=f"{saved.name} ({hit.label})",
-                source="favorite",
-                station=pinned_station,
-                stop=pinned_stop,
-                saved=saved,
-            )
-        if pinned_station is not None:
-            lat = pinned_stop.lat if pinned_stop else pinned_station.lat
-            lon = pinned_stop.lon if pinned_stop else pinned_station.lon
-            return LocatedPlace(
-                lat=lat,
-                lon=lon,
-                label=f"{saved.name} ({pinned_station.name})",
-                source="favorite",
-                station=pinned_station,
-                stop=pinned_stop,
-                saved=saved,
-            )
-        raise NotFound(f"Saved place {saved.name!r} has no coordinates, address, or station.")
+            lat, lon, label = hit.lat, hit.lon, f"{saved.name} ({hit.label})"
+        elif pinned_station is not None:
+            anchor = pinned_stop or pinned_station
+            lat, lon, label = anchor.lat, anchor.lon, f"{saved.name} ({pinned_station.name})"
+        elif saved.metra_station:
+            metra.ensure_static()
+            idx_m = metra.index()
+            m_route = idx_m.resolve_line(saved.metra_line) if saved.metra_line else None
+            m_stop = idx_m.resolve_station(saved.metra_station, m_route)
+            lat, lon, label = m_stop.lat, m_stop.lon, f"{saved.name} ({m_stop.name})"
+        else:
+            raise NotFound(f"Saved place {saved.name!r} has no coordinates, address, or station.")
+        return LocatedPlace(lat=lat, lon=lon, label=label, source="favorite", station=pinned_station, stop=pinned_stop, saved=saved)
 
     # 3. Station ID (4xxxx/3xxxx) or unambiguous 'L' station match
     idx = stations.index()
@@ -138,7 +127,7 @@ def resolve_station(query: str, line: str | None = None) -> tuple[stations.Stati
     saved = config.get_place(query)
     if saved is not None:
         if saved.station:
-            return _resolve_pinned_station(saved, line=line)
+            return resolve_pinned_station(saved, line=line)
         loc = resolve_location(saved.name)
         idx = stations.index()
         pool = idx.nearest(loc.lat, loc.lon, limit=200)

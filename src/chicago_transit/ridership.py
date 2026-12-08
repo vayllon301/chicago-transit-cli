@@ -12,7 +12,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from chicago_transit import net, places, stations, timeutil
+from chicago_transit import net, places, timeutil
 from chicago_transit.errors import NotFound, UpstreamError
 
 PORTAL = "https://data.cityofchicago.org/resource"

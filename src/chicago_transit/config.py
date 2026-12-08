@@ -90,6 +90,10 @@ class SavedPlace:
     bus_stops: tuple[str, ...] = ()
     bus_routes: tuple[str, ...] = ()
     lines: tuple[str, ...] = ()
+    metra_station: str | None = None
+    metra_line: str | None = None
+    metra_to: str | None = None
+    accessible: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -106,7 +110,23 @@ class SavedPlace:
             out["bus_stops"] = list(self.bus_stops)
         if self.bus_routes:
             out["bus_routes"] = list(self.bus_routes)
+        if self.metra_station:
+            out["metra_station"] = self.metra_station
+        if self.metra_line:
+            out["metra_line"] = self.metra_line
+        if self.metra_to:
+            out["metra_to"] = self.metra_to
+        if self.accessible:
+            out["accessible"] = True
         return out
+
+
+def _as_bool(value: Any, field: str, alias: str) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    raise ConfigError(f"Place {alias!r}: {field} must be a boolean.")
 
 
 def _as_str(value: Any, field: str, alias: str) -> str | None:
@@ -159,6 +179,10 @@ def _parse_place(alias: str, raw: Any) -> SavedPlace:
         bus_stops=_as_str_tuple(raw.get("bus_stops"), "bus_stops", key),
         bus_routes=_as_str_tuple(raw.get("bus_routes"), "bus_routes", key),
         lines=_as_str_tuple(raw.get("lines"), "lines", key),
+        metra_station=_as_str(raw.get("metra_station"), "metra_station", key),
+        metra_line=_as_str(raw.get("metra_line"), "metra_line", key),
+        metra_to=_as_str(raw.get("metra_to"), "metra_to", key),
+        accessible=_as_bool(raw.get("accessible"), "accessible", key),
     )
 
 

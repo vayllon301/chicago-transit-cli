@@ -16,7 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from chicago_transit import config, lines, places, stations, timeutil, train
+from chicago_transit import config, lines, places, timeutil, train
 from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 
 MIN_INTERVAL = 15.0

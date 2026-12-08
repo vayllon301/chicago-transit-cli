@@ -54,6 +54,34 @@ def from_unix(ts: int | float) -> datetime:
     return datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(CHICAGO)
 
 
+def resolve_now(explicit_now: datetime | None = None) -> datetime:
+    if explicit_now is None:
+        return now()
+    if explicit_now.tzinfo is None:
+        return explicit_now.replace(tzinfo=CHICAGO)
+    return explicit_now.astimezone(CHICAGO)
+
+
+def clock(iso_str: str | None, fallback: str = "") -> str:
+    return iso_str[11:16] if iso_str and len(iso_str) >= 16 else (iso_str or fallback)
+
+
+def parse_gtfs_seconds(value: str | None) -> int | None:
+    """Parse a GTFS HH:MM:SS time (hours may exceed 23 for post-midnight trips) into seconds."""
+    if not value:
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 3:
+        return None
+    try:
+        h, m, s = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    if not (0 <= h < 48 and 0 <= m < 60 and 0 <= s < 61):
+        return None
+    return h * 3600 + m * 60 + s
+
+
 _REL = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([mhdw])\s*$", re.IGNORECASE)
 _UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 

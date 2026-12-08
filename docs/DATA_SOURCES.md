@@ -8,7 +8,7 @@ the live endpoint unless marked otherwise.
 | CTA Train Tracker | `https://lapi.transitchicago.com/api/1.0/{ttarrivals,ttpositions,ttfollow}.aspx` | `CTA_TRAIN_API_KEY` | 15 s |
 | CTA Bus Tracker v3 | `https://www.ctabustracker.com/bustime/api/v3/{getpredictions,getvehicles,getroutes,getdirections,getstops}` | `CTA_BUS_API_KEY` | 15 s live, 6 h static |
 | CTA Customer Alerts | `https://www.transitchicago.com/api/1.0/{alerts,routes}.aspx` | none | 60 s |
-| CTA static GTFS | `https://www.transitchicago.com/downloads/sch_data/google_transit.zip` (~51 MB) | none | on `sync --gtfs` |
+| CTA static GTFS | `https://www.transitchicago.com/downloads/sch_data/google_transit.zip` (~51 MB) | none | on `sync --gtfs` (`stops.txt` + derived `rail_times.json`) |
 | 'L' stop list | Data Portal `8pix-ypme` | none | bundled snapshot; `sync` refreshes |
 | 'L' daily entries | Data Portal `5neh-572f` | none | 1 h |
 | 'L' monthly averages | Data Portal `t2rn-p8d7` | none | 1 h |

@@ -1,3 +1,3 @@
-"""chicago-transit: Chicago transit data (CTA 'L', the Loop, buses, alerts, Divvy, ridership) for agents."""
+"""chicago-transit: Chicago transit data (CTA 'L', the Loop, buses, Metra, rail routing, alerts, Divvy, ridership) for agents."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

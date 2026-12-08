@@ -28,13 +28,16 @@ from chicago_transit import (
     ridership,
     snapshot,
     stations,
+    timeutil,
     train,
+    trip,
 )
 from chicago_transit.errors import ChicagoTransitError
 
 # -- output helpers ---------------------------------------------------------------------------
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_clock = timeutil.clock
 
 
 def _safe(text: str) -> str:
@@ -43,8 +46,12 @@ def _safe(text: str) -> str:
     return _CONTROL.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
-def _clock(value: str | None) -> str:
-    return value[11:16] if value and len(value) >= 16 else (value or "")
+def _bus_when(p: dict[str, Any]) -> Any:
+    return "DUE" if p["minutes"] == 0 else (f"{p['minutes']} min" if p["minutes"] is not None else p["countdown"])
+
+
+def _metra_when(d: dict[str, Any]) -> str:
+    return "" if d["minutes"] is None else ("now" if d["minutes"] == 0 else f"{d['minutes']} min")
 
 
 def table(rows: list[list[Any]], headers: list[str]) -> str:
@@ -149,8 +156,7 @@ def fmt_stations(r: dict[str, Any]) -> str:
 
 
 def fmt_bus_predictions(r: dict[str, Any]) -> str:
-    rows = [[p["route"], p["direction"], p["destination"], p["stop"],
-             "DUE" if p["minutes"] == 0 else (f"{p['minutes']} min" if p["minutes"] is not None else p["countdown"]),
+    rows = [[p["route"], p["direction"], p["destination"], p["stop"], _bus_when(p),
              "CANCELED" if p.get("canceled") else "drop-off only" if p.get("drop_off_only") else
              "DELAYED" if p["delayed"] else "", p["vehicle"]] for p in r["predictions"]]
     body = table(rows, ["Route", "Dir", "To", "Stop", "When", "", "Bus"]) if rows else "No buses predicted."
@@ -191,14 +197,12 @@ def fmt_metra_station_rows(rows: list[dict[str, Any]]) -> str:
 def fmt_metra_departures(r: dict[str, Any]) -> str:
     st = r["station"]
     head = f"{st['name']} (Metra {', '.join(st['lines'])}), as of {_clock(r['as_of'])}"
-    rows = []
-    for d in r["departures"]:
-        when = "" if d["minutes"] is None else ("now" if d["minutes"] == 0 else f"{d['minutes']} min")
-        flags = []
-        if d.get("flag_stop"):
-            flags.append("flag stop")
-        rows.append([d["train"] or "", d["line"], d["destination"], _clock(d["scheduled"]), _clock(d["expected"]) if d["expected"] else "",
-                     when, d["status"], ", ".join(flags)])
+    rows = [
+        [d["train"] or "", d["line"], d["destination"], _clock(d["scheduled"]),
+         _clock(d["expected"]) if d["expected"] else "", _metra_when(d), d["status"],
+         "flag stop" if d.get("flag_stop") else ""]
+        for d in r["departures"]
+    ]
     body = table(rows, ["Train", "Line", "To", "Sched", "Expected", "In", "Status", ""]) if rows else ""
     return _join(head, body, _notes(r))
 
@@ -233,10 +237,15 @@ def fmt_ridership(r: dict[str, Any]) -> str:
 
 def fmt_leave(r: dict[str, Any]) -> str:
     parts: list[str] = []
-    if r["mode"] == "train":
+    mode = r["mode"]
+    if mode == "train":
         st = r["target"]["station"]
         plat = r["target"].get("platform")
         where = f"{st['name']} — {plat['name']}" if plat else f"{st['name']} ({', '.join(st['lines'])})"
+    elif mode == "metra":
+        st = r["target"]["station"]
+        src = f" [{r['source']}]" if r.get("source") else ""
+        where = f"{st['name']} (Metra {', '.join(st['lines'])}){src}"
     else:
         stops = r["target"]["stops"]
         where = "Bus " + ", ".join(f"{s['stop_id']} ({s['name']})" if s.get("name") else s["stop_id"] for s in stops)
@@ -254,7 +263,7 @@ def fmt_leave(r: dict[str, Any]) -> str:
 
     for g in r["recommendations"]:
         badge = g["action"].upper() + (f" ({g['confidence']})" if g.get("confidence") else "")
-        if r["mode"] == "train":
+        if mode in ("train", "metra"):
             label = f"{g['line']} · {g['direction']}"
         else:
             stop_lbl = f"stop {g['stop_id']}" + (f" {g['stop']}" if g.get("stop") else "")
@@ -270,9 +279,11 @@ def fmt_leave(r: dict[str, Any]) -> str:
         marked_tight = False
         rows = []
         for d in g["departures"]:
-            if d["arrives_in_minutes"] is not None and d["arrives_in_minutes"] < 0:
+            in_min = d.get("departs_in_minutes") if mode == "metra" else d.get("arrives_in_minutes")
+            if in_min is not None and in_min < 0:
                 continue  # already arrived/departed; still in --json
-            arr_in = f"{d['arrives_in_minutes']:g} min" if d["arrives_in_minutes"] is not None else ""
+            arr_in = f"{in_min:g} min" if in_min is not None else ""
+            dep_clock = _clock(d.get("departure") if mode == "metra" else d.get("arrival"))
             lv_at = _clock(d["leave_at"]) if d.get("leave_at") else "-"
             lv_in = f"{d['leave_in_minutes']:g} min" if d.get("leave_in_minutes") is not None else "-"
             st_text = d["status"]
@@ -282,22 +293,25 @@ def fmt_leave(r: dict[str, Any]) -> str:
             elif not marked_tight and tight is not None and d == tight:
                 st_text += " ~"
                 marked_tight = True
-            flags = []
-            if not d.get("live", True):
-                flags.append("scheduled")
-            if d.get("schedule_fault"):
-                flags.append("FAULT")
-            if d.get("canceled"):
-                flags.append("CANCELED")
-            if d.get("drop_off_only"):
-                flags.append("drop-off only")
-            if d.get("delayed"):
-                flags.append("DELAYED")
-            if d.get("due"):
-                flags.append("due")
-            rows.append([d.get("destination") or "", arr_in, _clock(d.get("arrival")), lv_at, lv_in, st_text, ", ".join(flags)])
+            if mode == "metra":
+                flags = [f for f in (d.get("metra_status"), "flag stop" if d.get("flag_stop") else None) if f]
+                rows.append([d.get("train") or "", d.get("destination") or "", arr_in, dep_clock, lv_at, lv_in, st_text, ", ".join(flags)])
+            else:
+                flags = [
+                    lbl for cond, lbl in (
+                        (not d.get("live", True), "scheduled"), (d.get("schedule_fault"), "FAULT"),
+                        (d.get("canceled"), "CANCELED"), (d.get("drop_off_only"), "drop-off only"),
+                        (d.get("delayed"), "DELAYED"), (d.get("due"), "due"),
+                    ) if cond
+                ]
+                rows.append([d.get("destination") or "", arr_in, dep_clock, lv_at, lv_in, st_text, ", ".join(flags)])
         if rows:
-            parts.append(table(rows, ["To", "In", "Time", "Leave at", "Leave in", "Status", "Flags"]))
+            headers = (
+                ["Train", "To", "In", "Time", "Leave at", "Leave in", "Status", "Flags"]
+                if mode == "metra"
+                else ["To", "In", "Time", "Leave at", "Leave in", "Status", "Flags"]
+            )
+            parts.append(table(rows, headers))
         for n in g.get("notes") or []:
             parts.append(f"  note: {n}")
 
@@ -316,11 +330,17 @@ def fmt_places(r: dict[str, Any]) -> str:
     entries = r.get("places") or {}
     if not entries:
         return f"No saved places configured. Add [places.<name>] to {config.config_path()}."
+    has_metra = any(p.get("metra_station") for p in entries.values())
     rows = []
     for alias, p in entries.items():
         loc = p.get("address") or (f"{p['lat']:.5f},{p['lon']:.5f}" if "lat" in p and "lon" in p else "")
-        rows.append([alias, p.get("station", ""), ", ".join(p.get("lines", [])), loc, ", ".join(p.get("bus_stops", []))])
-    return table(rows, ["Alias", "Station", "Lines", "Location", "Bus stops"])
+        row = [alias, p.get("station", ""), ", ".join(p.get("lines", [])), loc, ", ".join(p.get("bus_stops", []))]
+        if has_metra:
+            m_bits = [b for b in (p.get("metra_station"), p.get("metra_line"), f"→ {p['metra_to']}" if p.get("metra_to") else None) if b]
+            row.append(" ".join(m_bits))
+        rows.append(row)
+    headers = ["Alias", "Station", "Lines", "Location", "Bus stops"] + (["Metra"] if has_metra else [])
+    return table(rows, headers)
 
 
 def fmt_snapshot(r: dict[str, Any]) -> str:
@@ -329,15 +349,33 @@ def fmt_snapshot(r: dict[str, Any]) -> str:
     st = r.get("station")
     if st:
         dist = f", {st['distance_m']} m" if st.get("distance_m") is not None else ""
-        parts.append(f"Station: {st['name']} ({', '.join(st['lines'])}{dist})")
+        ada = ", ADA" if st.get("accessible") else (", not ADA" if st.get("accessible") is False else "")
+        parts.append(f"Station: {st['name']} ({', '.join(st['lines'])}{dist}{ada})")
     if r.get("line_status"):
         parts.append("Line status: " + ", ".join(f"{k}: {v}" for k, v in r["line_status"].items()))
     if "arrivals" in r:
         rows = [[a["line"], a["destination"], a["status"], _clock(a["arrival"]), a["run"]] for a in r["arrivals"]]
         parts.append(table(rows, ["Line", "To", "When", "Time", "Run"]) if rows else "No trains predicted.")
+    if "metra" in r:
+        m = r["metra"]
+        mst = m["station"]
+        dist = f", {mst['distance_m']} m" if mst.get("distance_m") is not None else ""
+        parts.append(f"Metra: {mst['name']} ({', '.join(mst['lines'])}{dist}) [{m['source']}]")
+        m_rows = [
+            [d["train"] or "", d["line"], d["destination"], _clock(d["scheduled"]), _metra_when(d), d["status"]]
+            for d in m.get("departures", [])
+        ]
+        if m_rows:
+            parts.append(table(m_rows, ["Train", "Line", "To", "Sched", "In", "Status"]))
+        else:
+            parts.append("No Metra departures in window.")
+        for ma in m.get("alerts") or []:
+            parts.append(f"  ! [{ma.get('effect') or 'NOTICE'}] {ma['headline']}")
+        for mn in m.get("notes") or []:
+            parts.append(f"  note: {mn}")
     if "alerts" in r:
         if r["alerts"]:
-            parts.append(f"{len(r['alerts'])} active disruption(s):")
+            parts.append(f"{len(r['alerts'])} active alert(s):")
             parts.extend(f"  [{a['category']} {a['severity']}] {a['headline']} ({', '.join(a['lines'])})" for a in r["alerts"])
         hidden = r.get("notices_hidden") or 0
         if hidden:
@@ -345,14 +383,74 @@ def fmt_snapshot(r: dict[str, Any]) -> str:
     if "divvy" in r:
         parts.append(fmt_divvy(r["divvy"]))
     if "bus_arrivals" in r:
-        bus_rows = [
-            [p["route"], p["direction"], p["destination"], p["stop"],
-             "DUE" if p["minutes"] == 0 else (f"{p['minutes']} min" if p["minutes"] is not None else p["countdown"])]
-            for p in r["bus_arrivals"]
-        ]
+        bus_rows = [[p["route"], p["direction"], p["destination"], p["stop"], _bus_when(p)] for p in r["bus_arrivals"]]
         parts.append(table(bus_rows, ["Route", "Dir", "To", "Stop", "When"]) if bus_rows else "No buses predicted.")
     for warning in r.get("warnings") or []:
         parts.append(f"warning: {warning}")
+    return _join(*parts)
+
+
+def fmt_trip(r: dict[str, Any]) -> str:
+    orig = r["origin"]["label"]
+    dest = r["destination"]["label"]
+    acc_tag = " [accessible only]" if r.get("accessible_only") else ""
+    parts = [f"Trip: {orig} → {dest}{acc_tag}, as of {_clock(r['as_of'])}"]
+    for i, opt in enumerate(r.get("options") or [], start=1):
+        parts.append(f"\nOption {i}: {opt['summary']}")
+        rows = []
+        for lg in opt["legs"]:
+            mode = lg["mode"]
+            if mode == "walk":
+                where = f"to {lg['to']}" if lg.get("to") else f"from {lg['from']}"
+                rows.append(["Walk", where, f"{lg['minutes']:g} min", f"{lg['distance_m']} m"])
+            elif mode == "transfer":
+                where = lg.get("station") or f"{lg.get('from_station')} → {lg.get('to_station')}"
+                free_txt = "free" if lg.get("free") else "separate fare"
+                rows.append(["Transfer", where, f"{lg['walk_minutes']:g} min walk", f"{lg.get('note', '')} ({free_txt})".strip()])
+            elif mode == "train":
+                extra = []
+                if lg.get("board_at"):
+                    extra.append(f"board {_clock(lg['board_at'])}")
+                if lg.get("live") is True:
+                    extra.append("live")
+                elif lg.get("live") is False:
+                    extra.append("scheduled")
+                if lg.get("delayed"):
+                    extra.append("DELAYED")
+                extra.append(f"{lg['stops']} stops")
+                rows.append([
+                    f"{lg['line']} Line",
+                    f"{lg['from_station']} → {lg['to_station']}",
+                    f"{lg['wait_minutes']:g}m wait + {lg['ride_minutes']:g}m ride",
+                    ", ".join(extra),
+                ])
+            elif mode == "metra":
+                tr = f" #{lg['train']}" if lg.get("train") else ""
+                extra = [f"board {_clock(lg['board_at'])} → {_clock(lg['arrive_at'])}"]
+                extra.append("live" if lg.get("live") else "timetable")
+                if lg.get("delay_minutes"):
+                    extra.append(f"{lg['delay_minutes']:+d}m")
+                if lg.get("flag_stop"):
+                    extra.append("flag stop")
+                rows.append([
+                    f"Metra {lg['line']}{tr}",
+                    f"{lg['from_station']} → {lg['to_station']}",
+                    f"{lg['ride_minutes']:g}m ride",
+                    ", ".join(extra),
+                ])
+        if rows:
+            parts.append(table(rows, ["Leg", "Route", "Time", "Details"]))
+        acc = opt.get("accessibility") or {}
+        if acc.get("issues"):
+            for issue in acc["issues"]:
+                parts.append(f"  ! accessibility: {issue}")
+        elif acc.get("stations"):
+            parts.append("  accessibility: all boarding/transfer/alighting stations ADA with no reported elevator outages")
+        for a in opt.get("alerts") or []:
+            parts.append(f"  ! [{a.get('impact') or a.get('category')}] {a['headline']}")
+    if not r.get("options"):
+        parts.append("No rail options found.")
+    parts.append(_notes(r))
     return _join(*parts)
 
 
@@ -401,6 +499,8 @@ def cmd_leave(a: argparse.Namespace):
             line=a.line,
             bus_stop=a.bus_stop,
             bus_route=a.bus_route,
+            metra_station=a.metra,
+            metra_window_minutes=a.window,
             to=a.to,
             origin=a.origin,
             walk_minutes=a.walk_minutes,
@@ -412,13 +512,7 @@ def cmd_leave(a: argparse.Namespace):
 
 
 def cmd_positions(a: argparse.Namespace):
-    result = train.positions(a.line)
-    if a.loop:
-        loop_ids = {s.map_id for s in stations.index().loop_elevated()}
-        result["trains"] = [t for t in result["trains"] if loop.on_elevated_loop(t, loop_ids)]
-        result["count"] = len(result["trains"])
-        result["count_by_line"] = {k: sum(1 for t in result["trains"] if t["line"] == k) for k in result["count_by_line"]}
-    return result, fmt_positions
+    return train.positions(a.line, loop_only=a.loop), fmt_positions
 
 
 def cmd_follow(a: argparse.Namespace):
@@ -452,15 +546,7 @@ def cmd_alerts(a: argparse.Namespace):
 
 
 def cmd_places(a: argparse.Namespace):
-    entries = config.saved_places()
-    return (
-        {
-            "count": len(entries),
-            "aliases": sorted(entries),
-            "places": {name: entries[name].to_dict() for name in sorted(entries)},
-        },
-        fmt_places,
-    )
+    return places.list_saved(), fmt_places
 
 
 def cmd_snapshot(a: argparse.Namespace):
@@ -469,12 +555,32 @@ def cmd_snapshot(a: argparse.Namespace):
             a.place,
             include_divvy=not a.no_divvy,
             include_bus=a.bus,
+            include_metra=a.metra,
+            metra_line=a.metra_line,
+            metra_to=a.metra_to,
+            include_accessibility=True if a.accessible else None,
             disruptions_only=not a.all_alerts,
             divvy_radius_m=a.divvy_radius,
             bus_radius_m=a.bus_radius,
+            metra_radius_m=a.metra_radius,
             max_arrivals=a.max,
         ),
         fmt_snapshot,
+    )
+
+
+def cmd_trip(a: argparse.Namespace):
+    return (
+        trip.plan_trip(
+            a.origin,
+            a.destination,
+            accessible=True if a.accessible else None,
+            include_metra=not a.no_metra,
+            max_options=a.max,
+            max_walk_minutes=a.max_walk,
+            include_alerts=not a.no_alerts,
+        ),
+        fmt_trip,
     )
 
 
@@ -697,16 +803,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--line")
     sp.add_argument("--max", type=int)
 
-    sp = add("leave", cmd_leave, "When should I leave right now for an 'L' train or CTA bus?")
-    sp.add_argument("station", nargs="?", help="'L' station name, map id (4xxxx) or platform id (3xxxx)")
-    sp.add_argument("--line", help="'L' line filter")
+    sp = add("leave", cmd_leave, "When should I leave right now for an 'L' train, CTA bus, or Metra train?")
+    sp.add_argument("station", nargs="?", help="saved place, 'L' station name, map id (4xxxx), or platform id (3xxxx)")
+    sp.add_argument("--line", help="'L' or Metra line filter")
+    sp.add_argument("--metra", metavar="STATION", help="Metra station name, stop id, saved place, or 'nearest' (with --from)")
+    sp.add_argument("--window", type=int, default=240, help="Metra search window in minutes (default: 240)")
     sp.add_argument("--bus-stop", action="append", metavar="STOP_ID", help="CTA bus stop id (repeat or comma-separate; instead of an 'L' station)")
-    sp.add_argument("--route", action="append", dest="bus_route", metavar="ROUTE", help="bus route filter (with --bus-stop)")
-    sp.add_argument("--to", help="direction or destination filter, e.g. Kimball, Loop, O'Hare, Northbound, Inner Loop")
-    sp.add_argument("--from", dest="origin", metavar="ORIGIN", help="origin LAT,LON or station name to estimate walk time (and pick nearest 'L' station)")
+    sp.add_argument("--route", action="append", dest="bus_route", metavar="ROUTE", help="bus route filter (with --bus-stop or --from)")
+    sp.add_argument("--to", help="direction or destination filter, e.g. Kimball, Loop, O'Hare, Aurora, inbound, Northbound")
+    sp.add_argument("--from", dest="origin", metavar="ORIGIN", help="saved place, street address, 'L' station, or LAT,LON to estimate walk time")
     sp.add_argument("--walk", type=float, dest="walk_minutes", metavar="MINUTES", help="walking time to the stop in minutes (overrides estimated walk)")
-    sp.add_argument("--buffer", type=float, dest="buffer_minutes", metavar="MINUTES", help="platform/curb buffer in minutes (default: 2 for 'L', 1 for bus)")
-    sp.add_argument("--no-alerts", action="store_true", help="skip CTA service alerts")
+    sp.add_argument("--buffer", type=float, dest="buffer_minutes", metavar="MINUTES", help="platform/curb buffer in minutes (default: 2 'L', 1 bus, 3 Metra)")
+    sp.add_argument("--no-alerts", action="store_true", help="skip service alerts")
 
     sp = add("positions", cmd_positions, "Live positions of every train (needs CTA_TRAIN_API_KEY).")
     sp.add_argument("--line", action="append", help="repeat or comma-separate; default all lines")
@@ -739,16 +847,37 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add(
         "snapshot",
         cmd_snapshot,
-        "Commute snapshot: next 'L' trains, line status, disruptions, Divvy and optional bus.",
+        "Commute snapshot: next 'L' trains, optional Metra, line status, disruptions, Divvy and bus.",
         aliases=("commute",),
     )
     sp.add_argument("place", nargs="?", help="saved place (default 'home'), address, station name, or LAT,LON")
     sp.add_argument("--no-divvy", action="store_true", help="omit nearby Divvy availability")
     sp.add_argument("--bus", action="store_true", help="include bus arrivals")
+    mg = sp.add_mutually_exclusive_group()
+    mg.add_argument("--metra", dest="metra", action="store_const", const=True, default=None, help="include Metra departures")
+    mg.add_argument("--no-metra", dest="metra", action="store_const", const=False, help="omit Metra even if saved on place")
+    sp.add_argument("--metra-line", help="filter Metra departures by line (e.g. BNSF, UP-N)")
+    sp.add_argument("--metra-to", help="filter Metra departures by destination or inbound/outbound")
+    sp.add_argument("--metra-radius", type=float, default=1500)
+    sp.add_argument("--accessible", action="store_true", help="keep station elevator/accessibility alerts visible")
     sp.add_argument("--all-alerts", action="store_true", help="show all alerts instead of disruptions only")
     sp.add_argument("--divvy-radius", type=float, default=500)
     sp.add_argument("--bus-radius", type=float, default=400)
     sp.add_argument("--max", type=int, default=8, help="max 'L' arrivals")
+
+    sp = add(
+        "trip",
+        cmd_trip,
+        "Plan a door-to-door rail trip (CTA 'L' and Metra) with ETA, transfers, alerts and elevator/ADA check.",
+        aliases=("route",),
+    )
+    sp.add_argument("origin", help="saved place, station (CTA or Metra), street address, or LAT,LON")
+    sp.add_argument("destination", help="saved place, station (CTA or Metra), street address, or LAT,LON")
+    sp.add_argument("--accessible", action="store_true", help="only use ADA stations without active elevator outages")
+    sp.add_argument("--no-metra", action="store_true", help="CTA 'L' only (exclude Metra)")
+    sp.add_argument("--max", type=int, default=3, help="max route options (default 3)")
+    sp.add_argument("--max-walk", type=float, default=20.0, help="max walk to/from a station in minutes (default 20)")
+    sp.add_argument("--no-alerts", action="store_true", help="skip live CTA/Metra alert and elevator checks")
 
     bp = add("bus", None, "CTA buses (needs CTA_BUS_API_KEY, except `bus find`).")
     bsub = bp.add_subparsers(dest="bus_command", required=True, metavar="BUS_COMMAND")
@@ -848,50 +977,39 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+_COMPACT_MAP: dict[Callable[..., Any], Callable[[dict[str, Any]], Any]] = {
+    cmd_stations: compact.find_station,
+    cmd_arrivals: compact.train_arrivals,
+    cmd_positions: compact.train_positions,
+    cmd_follow: compact.follow_train,
+    cmd_loop: compact.loop_status,
+    cmd_status: compact.line_status,
+    cmd_bus_arrivals: compact.bus_arrivals,
+    cmd_bus_vehicles: compact.bus_vehicles,
+    cmd_bus_stops: compact.bus_route_info,
+    cmd_bus_find: compact.find_bus_stops,
+    cmd_divvy: compact.divvy_near,
+    cmd_nearby: compact.nearby,
+    cmd_metra_departures: compact.metra_departures,
+    cmd_metra_trains: compact.metra_trains,
+    cmd_metra_stations: compact.metra_stations,
+    cmd_ridership_station: compact.ridership_history,
+    cmd_ridership_bus: compact.ridership_history,
+    cmd_history_summary: compact.history_summary,
+    cmd_history_headways: compact.station_headways,
+    cmd_snapshot: compact.commute_snapshot,
+    cmd_leave: compact.when_to_leave,
+    cmd_trip: compact.plan_trip,
+}
+
+
 def _compact_result(func: Callable, args: argparse.Namespace, result: Any) -> Any:
-    if func is cmd_stations:
-        return compact.find_station(result)
-    if func is cmd_arrivals:
-        return compact.train_arrivals(result)
-    if func is cmd_positions:
-        return compact.train_positions(result)
-    if func is cmd_follow:
-        return compact.follow_train(result)
-    if func is cmd_loop:
-        return compact.loop_status(result)
-    if func is cmd_status:
-        return compact.line_status(result)
     if func is cmd_alerts:
         return compact.service_alerts(result, include_details=bool(getattr(args, "details", False)))
-    if func is cmd_bus_arrivals:
-        return compact.bus_arrivals(result)
-    if func is cmd_bus_vehicles:
-        return compact.bus_vehicles(result)
-    if func is cmd_bus_stops:
-        return compact.bus_route_info(result)
-    if func is cmd_bus_find:
-        return compact.find_bus_stops(result)
-    if func is cmd_divvy:
-        return compact.divvy_near(result)
-    if func is cmd_nearby:
-        return compact.nearby(result)
-    if func is cmd_metra_departures:
-        return compact.metra_departures(result)
-    if func is cmd_metra_trains:
-        return compact.metra_trains(result)
     if func is cmd_metra_alerts:
         return compact.metra_alerts(result, include_details=bool(getattr(args, "details", False)))
-    if func is cmd_metra_stations:
-        return compact.metra_stations(result)
-    if func in (cmd_ridership_station, cmd_ridership_bus):
-        return compact.ridership_history(result)
-    if func is cmd_history_summary:
-        return compact.history_summary(result)
-    if func is cmd_history_headways:
-        return compact.station_headways(result)
-    if func is cmd_snapshot:
-        return compact.commute_snapshot(result)
-    return result
+    compactor = _COMPACT_MAP.get(func)
+    return compactor(result) if compactor is not None else result
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from chicago_transit import config, lines, net, places, stations, timeutil
+from chicago_transit import config, geo, lines, net, places, stations, timeutil
 from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 from chicago_transit.geo import to_float, to_int
 
@@ -177,7 +177,14 @@ def normalize_train(item: dict[str, Any], line: lines.Line | None, index: statio
     return out
 
 
-def positions(line_filter: list[str] | str | None = None, ttl: float = LIVE_TTL) -> dict[str, Any]:
+def positions(
+    line_filter: list[str] | str | None = None,
+    ttl: float = LIVE_TTL,
+    *,
+    loop_only: bool = False,
+    near: str | None = None,
+    radius_m: float = 1000,
+) -> dict[str, Any]:
     """Every in-service train on the chosen lines (default all eight), in one request."""
     chosen = lines.parse_many(line_filter)
     ctatt = _call("ttpositions.aspx", {"rt": ",".join(line.positions_id for line in chosen)}, ttl=ttl)
@@ -190,6 +197,25 @@ def positions(line_filter: list[str] | str | None = None, ttl: float = LIVE_TTL)
         for item in net.as_list(route.get("train")):
             if isinstance(item, dict):
                 trains.append(normalize_train(item, line, idx))
+    if loop_only:
+        loop_ids = {s.map_id for s in idx.loop_elevated()}
+        trains = [
+            t for t in trains
+            if t.get("next_map_id") in loop_ids
+            and (ln := _line_for(t.get("line"))) is not None
+            and ln.code in lines.LOOP_LINES
+        ]
+    if near:
+        lat, lon, _ = places.locate(near)
+        nearby_trains = []
+        for t in trains:
+            if t.get("lat") is None or t.get("lon") is None:
+                continue
+            dist = geo.distance_m(lat, lon, t["lat"], t["lon"])
+            if dist <= radius_m:
+                nearby_trains.append({**t, "distance_m": round(dist)})
+        nearby_trains.sort(key=lambda t: t["distance_m"])
+        trains = nearby_trains
     counts: dict[str, int] = {line.name: 0 for line in chosen}
     for t in trains:
         if t["line"] in counts:

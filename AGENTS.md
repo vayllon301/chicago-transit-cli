@@ -11,7 +11,8 @@ here is public: no private notes, no keys, no personal data.
 | `src/chicago_transit/bus.py` | Bus Tracker v3 |
 | `src/chicago_transit/alerts.py` | Customer Alerts and route status |
 | `src/chicago_transit/loop.py` | `loop_status`: Loop trains, subways, downtown alerts |
-| `src/chicago_transit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains and buses |
+| `src/chicago_transit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains, CTA buses, and Metra |
+| `src/chicago_transit/rail_graph.py`, `trip.py` | CTA 'L' directed rail topology and A → B door-to-door rail trip planner ('L' + Metra) with ADA/elevator & closure checks |
 | `src/chicago_transit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
 | `src/chicago_transit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py`, `geocode.py` | Divvy, Data Portal, GTFS bus stops, nearby, Nominatim geocoding |
 | `src/chicago_transit/metra.py` | Metra: static GTFS timetable (auto-downloaded) + GTFS-Realtime delays, positions, alerts |
@@ -51,16 +52,22 @@ Refresh the bundled station list with `uv run chicago-transit sync` and copy the
 
 ## Status
 
-v0.1.0 (2026-11-30). Exercised live: Train Tracker (arrivals, positions, follow, record,
+v0.2.0 (2026-12-08). Exercised live: Train Tracker (arrivals, positions, follow, record,
 history, MCP over stdio), Bus Tracker (routes, directions, stops, predictions, vehicles, MCP over
-stdio), alerts, route status, stations, GTFS, Divvy, ridership.
+stdio), alerts, route status, stations, GTFS, Divvy, ridership, Metra static timetable.
 
 Renamed from `chitransit` on 2026-12-02: that name belongs to a ChiTransit mobile app and to
 sohammandal/chitransit. Distribution and repo `chicago-transit-cli`, import package
 `chicago_transit`, command `chicago-transit`, env prefix `CHICAGO_TRANSIT_`.
 
-Metra (2026-12-04): timetable exercised live; realtime written against GTFS-Realtime docs and
-offline fixtures only, until a `METRA_API_KEY` is available.
+Added in v0.2.0: Metra in `when_to_leave` and `commute_snapshot`, `SavedPlace` Metra and
+`accessible` preferences, compact MCP/CLI projection and saved-place/GTFS-bus resolution in
+`when_to_leave`, `gtfs.sync()` rail inter-station run times (`rail_times.json`), and A → B
+door-to-door rail routing (`trip` / `plan_trip`) with Loop directionality, Metra + 'L' combos,
+live next-train timing, station closure avoidance, and ADA/elevator outage checks.
 
-Next: exercise Metra realtime with a key; Metra in `when_to_leave` and `commute_snapshot`; PyPI
-release (`chicago-transit-cli` was free on 2026-12-02).
+Metra realtime (`tripupdates`, `positions`, `alerts`): written against GTFS-Realtime docs and
+offline fixtures only, until a `METRA_API_KEY` is exercised live.
+
+Next: exercise Metra realtime live with `METRA_API_KEY`; publish v0.2.0 to PyPI (`uv publish` or
+tag `v0.2.0` via `.github/workflows/release.yml`).

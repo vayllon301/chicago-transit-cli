@@ -64,6 +64,20 @@ STATION_ALIASES = {
     "ohare": "OHARE",
 }
 
+# Unambiguous downtown Metra terminal names (excludes "lasalle"/"randolph", which match CTA 'L' stations).
+TERMINAL_ALIASES: frozenset[str] = (
+    frozenset(
+        k
+        for k, v in STATION_ALIASES.items()
+        if v in {"CUS", "OTC", "LSS", "MILLENNIUM"} and k not in {"lasalle", "la salle", "randolph"}
+    )
+    | {"lss"}
+)
+
+
+def is_terminal_alias(text: str) -> bool:
+    return _norm(text) in TERMINAL_ALIASES
+
 LINE_ALIASES = {
     "bnsf": "BNSF",
     "burlington": "BNSF",
@@ -241,19 +255,6 @@ def ensure_static() -> list[str]:
         return stale_note
 
 
-def _secs(value: str) -> int | None:
-    parts = value.strip().split(":")
-    if len(parts) != 3:
-        return None
-    try:
-        h, m, s = (int(p) for p in parts)
-    except ValueError:
-        return None
-    if not (0 <= h < 48 and 0 <= m < 60 and 0 <= s < 61):
-        return None
-    return h * 3600 + m * 60 + s
-
-
 def _int(value: str, default: int = 0) -> int:
     try:
         return int(value.strip())
@@ -372,7 +373,7 @@ class _Index:
             trip = idx.trips.get(r.get("trip_id", ""))
             if trip is None or r.get("stop_id") not in idx.stops:
                 continue
-            arr, dep = _secs(r.get("arrival_time", "")), _secs(r.get("departure_time", ""))
+            arr, dep = timeutil.parse_gtfs_seconds(r.get("arrival_time")), timeutil.parse_gtfs_seconds(r.get("departure_time"))
             if arr is None and dep is None:
                 continue
             trip.times.append(StopTime(
@@ -466,6 +467,26 @@ class _Index:
             [s.summary() for s in sorted(found, key=lambda s: s.name)[:8]],
         )
 
+    def nearest(
+        self,
+        lat: float,
+        lon: float,
+        *,
+        route: str | None = None,
+        radius_m: float | None = None,
+        accessible_only: bool = False,
+        limit: int | None = None,
+    ) -> list[tuple[Stop, float]]:
+        scored = [
+            (s, geo.distance_m(lat, lon, s.lat, s.lon))
+            for s in self.stops.values()
+            if (route is None or route in s.lines) and not (accessible_only and s.accessible is False)
+        ]
+        if radius_m is not None:
+            scored = [item for item in scored if item[1] <= radius_m]
+        scored.sort(key=lambda item: item[1])
+        return scored[:limit] if limit is not None else scored
+
 
 _index: _Index | None = None
 _index_gen: Any = None
@@ -531,6 +552,21 @@ def _feed(name: str) -> rt.FeedMessage:
     return msg
 
 
+def fetch_trip_updates() -> tuple[dict[tuple[str, str], rt.TripUpdate], dict[str, rt.TripUpdate], str | None]:
+    """Fetch Metra GTFS-Realtime trip updates partitioned into dated {(trip_id, start_date)} and undated {trip_id}."""
+    msg = _feed("tripupdates")
+    dated: dict[tuple[str, str], rt.TripUpdate] = {}
+    undated: dict[str, rt.TripUpdate] = {}
+    for entity in msg.entity:
+        if entity.HasField("trip_update") and entity.trip_update.trip.trip_id:
+            tu = entity.trip_update
+            if tu.trip.start_date:
+                dated[(tu.trip.trip_id, tu.trip.start_date)] = tu
+            else:
+                undated[tu.trip.trip_id] = tu
+    return dated, undated, _feed_time(msg)
+
+
 def _feed_time(msg: rt.FeedMessage) -> str | None:
     ts = msg.header.timestamp if msg.header.HasField("timestamp") else 0
     return timeutil.iso(timeutil.from_unix(ts)) if ts else None
@@ -573,6 +609,15 @@ NO_DATA = "no_data"
 SKIPPED = "skipped"
 
 
+def _stu_event(stu: rt.TripUpdate.StopTimeUpdate, st: StopTime, base: datetime) -> tuple[str, int, datetime] | None:
+    for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
+        if stu.HasField(name):
+            when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
+            if when is not None:
+                return name, sched, when
+    return None
+
+
 def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[datetime | None, str | None]:
     """Expected departure (UTC) at stop i, or None with a reason: SKIPPED, NO_DATA, or None
     (no estimate at all, which Metra says means on schedule)."""
@@ -588,33 +633,29 @@ def _expected(trip: Trip, i: int, base: datetime, tu: rt.TripUpdate) -> tuple[da
             continue
         st = trip.times[j]
         if stu.schedule_relationship == sr.NO_DATA:
-            delay = None  # no prediction from here on until a later stop gives one
-            nodata = True
+            delay, nodata = None, True
             if j == i:
                 return None, NO_DATA
             continue
+        if j == i and stu.schedule_relationship == sr.SKIPPED:
+            return None, SKIPPED
+        ev = _stu_event(stu, st, base)
+        if ev is None:
+            continue
+        name, sched, when = ev
         if j == i:
-            if stu.schedule_relationship == sr.SKIPPED:
-                return None, SKIPPED
-            for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
-                if stu.HasField(name):
-                    when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
-                    if when is not None:
-                        if name == "arrival":  # carry the arrival delay to the departure
-                            when += timedelta(seconds=st.departure - st.arrival)
-                        return when, None
-        else:
-            # An update for an earlier stop carries its delay forward (GTFS-Realtime propagation).
-            for name, sched in (("departure", st.departure), ("arrival", st.arrival)):
-                if stu.HasField(name):
-                    when = _event_time(getattr(stu, name), base + timedelta(seconds=sched))
-                    if when is not None:
-                        delay = (when - (base + timedelta(seconds=sched))).total_seconds()
-                        nodata = False
-                        break
+            return (when + timedelta(seconds=st.departure - st.arrival) if name == "arrival" else when), None
+        delay = (when - (base + timedelta(seconds=sched))).total_seconds()
+        nodata = False
     if delay is None:
         return None, NO_DATA if nodata else None
     return base + timedelta(seconds=trip.times[i].departure + delay), None
+
+
+def _service_days(start_utc: datetime, end_utc: datetime) -> list[date]:
+    first = (start_utc - LOOKBACK).astimezone(timeutil.CHICAGO).date() - timedelta(days=1)
+    last = end_utc.astimezone(timeutil.CHICAGO).date()
+    return [first + timedelta(days=k) for k in range((last - first).days + 1)]
 
 
 def _status(canceled: bool, skipped: bool, live: bool, delay_min: int | None) -> str:
@@ -676,9 +717,9 @@ def departures(
 
     # Service days whose trips can depart inside [now - LOOKBACK, horizon]; times run past 24:00,
     # so the day before the earliest one counts too.
-    first = (now_utc - LOOKBACK).astimezone(timeutil.CHICAGO).date() - timedelta(days=1)
-    last = horizon.astimezone(timeutil.CHICAGO).date()
-    days = {first + timedelta(days=k) for k in range((last - first).days + 1)}
+    day_list = _service_days(now_utc, horizon)
+    first, last = day_list[0], day_list[-1]
+    days = set(day_list)
 
     dated: dict[tuple[str, str], rt.TripUpdate] = {}
     undated: dict[str, rt.TripUpdate] = {}
@@ -686,16 +727,8 @@ def departures(
     as_of = None
     if config.metra_key():
         try:
-            msg = _feed("tripupdates")
-            as_of = _feed_time(msg)
+            dated, undated, as_of = fetch_trip_updates()
             live_feed = True
-            for entity in msg.entity:
-                if entity.HasField("trip_update") and entity.trip_update.trip.trip_id:
-                    tu = entity.trip_update
-                    if tu.trip.start_date:
-                        dated[(tu.trip.trip_id, tu.trip.start_date)] = tu
-                    else:
-                        undated[tu.trip.trip_id] = tu
         except ChicagoTransitError as exc:
             notes.append(f"Live Metra data unavailable, showing the timetable: {exc}")
     else:
@@ -903,6 +936,111 @@ def alerts(
     return {"line": route, "station": stop.summary() if stop else None, "feed_time": _feed_time(msg), "alerts": out, "notes": notes}
 
 
+def next_trip(
+    idx: _Index,
+    orig_stop: Stop,
+    dest_stop: Stop,
+    earliest_dep_utc: datetime,
+    dated: dict[tuple[str, str], rt.TripUpdate],
+    undated: dict[str, rt.TripUpdate],
+    *,
+    window_minutes: int = 240,
+) -> dict[str, Any] | None:
+    """Earliest Metra trip departing orig_stop >= earliest_dep_utc and stopping at dest_stop."""
+    horizon = earliest_dep_utc + timedelta(minutes=window_minutes)
+    best: tuple[datetime, dict[str, Any]] | None = None
+    for d in _service_days(earliest_dep_utc, horizon):
+        services = idx.active_services(d)
+        base = _service_start(d)
+        for trip_id, i in idx.by_stop.get(orig_stop.stop_id, ()):
+            trip = idx.trips[trip_id]
+            if trip.service not in services:
+                continue
+            st_orig = trip.times[i]
+            if i == len(trip.times) - 1 or st_orig.pickup == 1:
+                continue
+            j = next(
+                (k for k in range(i + 1, len(trip.times)) if trip.times[k].stop_id == dest_stop.stop_id and trip.times[k].dropoff != 1),
+                None,
+            )
+            if j is None:
+                continue
+            st_dest = trip.times[j]
+            sched_dep = base + timedelta(seconds=st_orig.departure)
+            sched_arr = base + timedelta(seconds=st_dest.arrival)
+            if sched_dep > horizon + timedelta(hours=1) or sched_dep < earliest_dep_utc - LOOKBACK:
+                continue
+
+            tu = dated.get((trip.trip_id, d.strftime("%Y%m%d")))
+            if tu is None and earliest_dep_utc - timedelta(minutes=30) <= sched_dep <= horizon:
+                tu = undated.get(trip.trip_id)
+
+            live = tu is not None
+            exp_dep, exp_arr = sched_dep, sched_arr
+            if tu is not None:
+                if tu.trip.schedule_relationship == rt.TripDescriptor.CANCELED:
+                    continue
+                est_dep, reason_dep = _expected(trip, i, base, tu)
+                if reason_dep == SKIPPED:
+                    continue
+                if reason_dep == NO_DATA:
+                    live = False
+                if est_dep is not None:
+                    exp_dep = est_dep
+                est_arr, reason_arr = _expected(trip, j, base, tu)
+                if reason_arr == SKIPPED:
+                    continue
+                if est_arr is not None:
+                    exp_arr = est_arr
+                elif est_dep is not None:
+                    exp_arr = sched_arr + (est_dep - sched_dep)
+
+            if exp_dep < earliest_dep_utc or exp_dep > horizon:
+                continue
+            if exp_arr < exp_dep:
+                exp_arr = exp_dep + (sched_arr - sched_dep)
+            if best is not None and exp_arr >= best[0]:
+                continue
+            delay_min = round((exp_dep - sched_dep).total_seconds() / 60.0) if live else None
+            best = (
+                exp_arr,
+                {
+                    "mode": "metra",
+                    "system": "metra",
+                    "line": trip.route,
+                    "line_name": idx.line_name(trip.route),
+                    "train": train_number(trip.trip_id),
+                    "trip_id": trip.trip_id,
+                    "destination": trip.headsign or idx.stops[trip.times[-1].stop_id].name,
+                    "from_stop_id": orig_stop.stop_id,
+                    "from_station": orig_stop.name,
+                    "to_stop_id": dest_stop.stop_id,
+                    "to_station": dest_stop.name,
+                    "stations": [idx.stops[st.stop_id].name for st in trip.times[i : j + 1]],
+                    "stops": j - i,
+                    "scheduled_departure": _local(sched_dep),
+                    "board_at": _local(exp_dep),
+                    "arrive_at": _local(exp_arr),
+                    "ride_minutes": round((exp_arr - exp_dep).total_seconds() / 60.0, 1),
+                    "live": live,
+                    "delayed": bool(delay_min is not None and delay_min > 0),
+                    "delay_minutes": delay_min,
+                    "timing_source": "live" if live else "metra_gtfs",
+                    **({"flag_stop": True} if st_orig.pickup == 3 or st_dest.dropoff == 3 else {}),
+                    "_dep_utc": exp_dep,
+                },
+            )
+    return best[1] if best else None
+
+
+def _station_row(stop: Stop, dist_m: float | None = None) -> dict[str, Any]:
+    item = stop.summary()
+    item.pop("descriptive_name")
+    if dist_m is not None:
+        item["distance_m"] = round(dist_m)
+    return item
+
+
 def find_stations(
     query: str | None = None,
     lat: float | None = None,
@@ -918,40 +1056,24 @@ def find_stations(
     limit = max(1, min(int(limit), 50))
     if query:
         pool = idx.match_stations(query, route)
+        if lat is not None and lon is not None:
+            scored = sorted(((s, geo.distance_m(lat, lon, s.lat, s.lon)) for s in pool), key=lambda p: p[1])
+            rows = [_station_row(s, d) for s, d in scored[:limit]]
+        else:
+            rows = [_station_row(s) for s in sorted(pool, key=lambda s: s.name)[:limit]]
+    elif lat is not None and lon is not None:
+        hits = idx.nearest(lat, lon, route=route, radius_m=radius_m, limit=limit)
+        rows = [_station_row(s, d) for s, d in hits]
+        if not rows and idx.stops:
+            closest, dist = idx.nearest(lat, lon, limit=1)[0]
+            notes.append(f"No Metra station within {radius_m:.0f} m; the closest is {closest.name} at {dist:.0f} m.")
     else:
         pool = [s for s in idx.stops.values() if route is None or route in s.lines]
-    rows: list[dict[str, Any]] = []
-    for s in pool:
-        item = s.summary()
-        item.pop("descriptive_name")
-        if lat is not None and lon is not None:
-            dist = geo.distance_m(lat, lon, s.lat, s.lon)
-            if not query and dist > radius_m:
-                continue
-            item["distance_m"] = round(dist)
-        rows.append(item)
-    if lat is not None and lon is not None:
-        rows.sort(key=lambda r: r["distance_m"])
-    else:
-        rows.sort(key=lambda r: r["name"])
-    if not rows and lat is not None and lon is not None and not query:
-        closest = min(idx.stops.values(), key=lambda s: geo.distance_m(lat, lon, s.lat, s.lon))
-        dist = geo.distance_m(lat, lon, closest.lat, closest.lon)
-        notes.append(f"No Metra station within {radius_m:.0f} m; the closest is {closest.name} at {dist:.0f} m.")
-    return {"line": route, "stations": rows[:limit], "notes": notes}
+        rows = [_station_row(s) for s in sorted(pool, key=lambda s: s.name)[:limit]]
+    return {"line": route, "stations": rows, "notes": notes}
 
 
 def stations_near(lat: float, lon: float, radius_m: float = 1500, limit: int = 5) -> list[dict[str, Any]]:
     """Metra stations near a point from the schedule already on disk; never downloads."""
-    idx = index()
     limit = max(1, min(int(limit), 50))
-    rows = []
-    for s in idx.stops.values():
-        dist = geo.distance_m(lat, lon, s.lat, s.lon)
-        if dist <= radius_m:
-            item = s.summary()
-            item.pop("descriptive_name")
-            item["distance_m"] = round(dist)
-            rows.append(item)
-    rows.sort(key=lambda r: r["distance_m"])
-    return rows[:limit]
+    return [_station_row(s, d) for s, d in index().nearest(lat, lon, radius_m=radius_m, limit=limit)]

@@ -56,12 +56,18 @@ class GeocodeResult:
     cached: bool = False
 
 
+def has_street_number(text: str) -> bool:
+    """True when text starts with a street number (excluding ordinal street names like '54th')."""
+    s = text.strip()
+    return bool(_STREET_NUMBER.match(s)) and not bool(_ORDINAL_START.match(s))
+
+
 def looks_like_address(text: str) -> bool:
     """True when text looks like a street address or city/state query rather than an 'L' station."""
     s = text.strip()
     if not s:
         return False
-    if _STREET_NUMBER.match(s) and not _ORDINAL_START.match(s):
+    if has_street_number(s):
         return True
     if "," in s:
         return True

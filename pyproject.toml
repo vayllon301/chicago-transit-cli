@@ -1,13 +1,13 @@
 [project]
 name = "chicago-transit-cli"
-version = "0.1.0"
-description = "CLI and MCP server that gives AI agents live and historical Chicago transit data: CTA 'L' trains, the Loop, buses, alerts, Divvy and ridership."
+version = "0.2.0"
+description = "CLI and MCP server that gives AI agents live and historical Chicago transit data: CTA 'L' trains, the Loop, buses, Metra, door-to-door rail routing, alerts, Divvy and ridership."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Victor Ayllón" }]
 requires-python = ">=3.10"
-keywords = ["cta", "chicago", "transit", "mcp", "train-tracker", "bus-tracker", "gtfs", "divvy", "agents"]
+keywords = ["cta", "metra", "chicago", "transit", "mcp", "train-tracker", "bus-tracker", "gtfs", "divvy", "routing", "agents"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

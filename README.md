@@ -4,7 +4,9 @@ Chicago transit data for AI agents and people. `chicago-transit` is a command-li
 server built on the official CTA and City of Chicago feeds:
 
 - **'L' trains:** arrivals at any station, live positions of every train, follow one train by run number
-- **When to leave:** live departure timing for an 'L' station or bus stop, combining walk time, buffer, ghost-train/cancelation filtering, backup waits and service alerts
+- **Metra commuter rail:** timetables (no key) plus live delays, cancellations, train positions and alerts across all 11 lines
+- **When to leave:** departure timing for an 'L' station, CTA bus, or Metra station — combining walk time, buffer, ghost-train/cancellation filtering, backup waits and service alerts
+- **Door-to-door rail trips:** A → B routing over CTA 'L' and Metra with transfers, live next-train timing, ETA, active disruptions, station closure avoidance and ADA/elevator checks
 - **The Loop:** trains on the elevated ring by line and track, downtown subway trains, line status and downtown alerts, in one call
 - **Buses:** arrival predictions, live GPS positions, routes, directions and stops (Bus Tracker API v3)
 - **Alerts:** delays, planned work, reroutes, station closures and elevator outages
@@ -44,12 +46,18 @@ the Metra key is sent as a bearer token.
 
 ```bash
 chicago-transit loop                                  # the Loop right now
-chicago-transit snapshot                              # commute snapshot for saved "home" (or pass a place/address/station)
+chicago-transit snapshot                              # commute snapshot for saved "home" (adds Metra automatically if configured)
+chicago-transit snapshot --metra --accessible         # include nearest Metra and keep station elevator outages visible
+chicago-transit trip home "O'Hare"                    # door-to-door rail routing ('L' + Metra) with ETA, alerts and ADA/elevator check
+chicago-transit trip "Washington/Wabash" Midway --accessible  # avoid non-ADA stations and active elevator outages
 chicago-transit arrivals "Clark/Lake"                 # next trains (names are fuzzy: "clark and lake" works)
 chicago-transit arrivals western --line brown         # several stations share a name; pick by line
+chicago-transit leave home                            # saved place: resolves pinned station, lines, and walk time
 chicago-transit leave "Clark/Lake" --line brown --to kimball --walk 6
 chicago-transit leave --from 41.881,-87.630 --line blue --to ohare
+chicago-transit leave --from home --route 22 --to northbound  # bus timing using saved or nearby GTFS stops
 chicago-transit leave --bus-stop 1850 --route 22 --walk 4
+chicago-transit leave --metra "Union Station" --to Aurora --walk 12  # Metra departure timing (timetable, live with METRA_API_KEY)
 chicago-transit positions --line red --line blue      # every train on those lines
 chicago-transit follow 412                            # one train's upcoming stops
 chicago-transit status                                # CTA's status line for each 'L' line
@@ -88,6 +96,10 @@ station = "40380"          # CTA map_id avoids ambiguous names like "Belmont" or
 lines = ["Brown", "Orange"]
 bus_stops = ["1850"]
 bus_routes = ["22"]
+metra_station = "CUS"      # optional: auto-included in `snapshot` and `leave --metra home`
+metra_line = "BNSF"
+metra_to = "Aurora"
+accessible = false         # set true to keep station elevator alerts visible and default `trip` to ADA-accessible routes
 
 [places.work]
 lat = 41.8857
@@ -102,15 +114,16 @@ OpenStreetMap Nominatim and cached locally for 30 days.
 
 ## MCP server
 
-`chicago-transit mcp` runs an MCP server on stdio with 23 read-only tools. Tools return **compact JSON**
+`chicago-transit mcp` runs an MCP server on stdio with 24 read-only tools. Tools return **compact JSON**
 by default to save tokens; pass `verbose=true` to opt into the full payload.
 
 | Tool | What it answers |
 |---|---|
-| `commute_snapshot` | One-call briefing: next 'L' trains, line status, active disruptions, nearby Divvy and optional bus |
+| `commute_snapshot` | One-call briefing: next 'L' trains, optional Metra, line status, active disruptions, nearby Divvy and bus |
 | `saved_places` | Configured favorite place aliases (`home`, `work`, ...) |
 | `loop_status` | What is happening in the Loop right now? |
-| `when_to_leave` | When should I walk out the door for my next 'L' train or bus? |
+| `when_to_leave` | When should I walk out the door for my next 'L' train, CTA bus, or Metra train? |
+| `plan_trip` | How do I get from A to B by 'L'/Metra, when do I arrive, and are elevators/stations open? |
 | `train_arrivals` | When is the next train at a station or saved place? |
 | `train_positions` | Where is every train (optionally near a place, or on the Loop)? |
 | `follow_train` | Where is run 412 going and when does it get there? |
@@ -170,8 +183,9 @@ env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
   `loop_status` counts a train as on the Loop when its next stop is a Loop station.
 - **Times** are ISO 8601 in America/Chicago.
 - **Ridership** counts station entries (tap-ins) and is published with a lag of about two months.
-- **Not available from CTA:** train crowding, a trip planner, a history of past arrivals. Bus
-  Tracker v3 has a passenger-load field; chicago-transit passes it on when CTA fills it in.
+- **Not available from CTA:** train crowding, an official CTA trip-planner API, or an archive of past arrivals.
+  Bus Tracker v3 has a passenger-load field (`chicago-transit` passes it on when CTA fills it in), and `trip` / `plan_trip`
+  computes rail itineraries locally from CTA 'L' topology, optional synced GTFS run times, Metra schedules and live arrivals.
 
 ## History recorder
 

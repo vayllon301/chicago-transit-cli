@@ -120,7 +120,7 @@ def normalize(alert: dict[str, Any], detail: bool = False) -> dict[str, Any]:
     return out
 
 
-def _services(alert: dict[str, Any]) -> list[tuple[str, str]]:
+def services(alert: dict[str, Any]) -> list[tuple[str, str]]:
     return [
         (str(s.get("ServiceType")), str(s.get("ServiceId") or ""))
         for s in net.as_list((alert.get("ImpactedService") or {}).get("Service"))
@@ -128,7 +128,7 @@ def _services(alert: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _headline_station(alert: dict[str, Any], svcs: list[tuple[str, str]]) -> str | None:
+def headline_station(alert: dict[str, Any], svcs: list[tuple[str, str]]) -> str | None:
     """The one station, on a line the alert covers, whose full name the headline contains.
     None when no station or several match (e.g. "Western ... (O'Hare Branch)"): abstain, don't guess."""
     covered = {line.code for kind, sid in svcs if kind == "R" and (line := lines.find(sid))}
@@ -149,14 +149,14 @@ def station_scope(alert: dict[str, Any], station: stations.Station) -> str | Non
       or lists no station and its headline is exactly another station's closure notice
     - None: line- or system-level (not restricted to explicit station ids)
     """
-    svcs = _services(alert)
+    svcs = services(alert)
     station_ids = {sid for kind, sid in svcs if kind == "T"}
     if station_ids:
         return "station" if station.map_id in station_ids else "other_station"
-    named = _headline_station(alert, svcs)
+    named = headline_station(alert, svcs)
     if named == station.map_id:
         return "station"
-    if named is not None and _is_station_closure_headline(alert, named):
+    if named is not None and is_station_closure_headline(alert, named):
         # "State/Lake Elevated Station Temporary Closure" is about State/Lake only. Anything less
         # explicit ("Trains to Howard delayed", "Brown Line delayed due to State/Lake station
         # closure") stays line-wide: abstain rather than drop a delay.
@@ -164,7 +164,7 @@ def station_scope(alert: dict[str, Any], station: stations.Station) -> str | Non
     return None
 
 
-def _is_station_closure_headline(alert: dict[str, Any], map_id: str) -> bool:
+def is_station_closure_headline(alert: dict[str, Any], map_id: str) -> bool:
     """Allowlist: the headline starts with the station's name and ends with a closure, e.g.
     "<Station> [Elevated] Station [Temporary] Closure" or "<Station> Station Closed"."""
     station = stations.index().by_map_id.get(map_id)
@@ -210,7 +210,7 @@ def alerts(
         wanted_station, _ = places.resolve_station(station)
     selected = []
     for alert in raw:
-        svcs = _services(alert)
+        svcs = services(alert)
         kinds = {k for k, _ in svcs}
         if wanted_line and not any(k == "R" and sid in wanted_line.alert_ids for k, sid in svcs):
             continue
