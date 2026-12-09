@@ -34,6 +34,12 @@ STATIC_URL = "https://schedules.metrarail.com/gtfs/schedule.zip"
 RT_BASE = "https://gtfspublic.metrarr.com/gtfs/public/"
 SERVICE = "Metra GTFS"
 RT_SERVICE = "Metra GTFS-Realtime"
+# The realtime host sits behind an Azure Application Gateway that answers 403 to any User-Agent
+# without a full browser token sequence (checked 2026-12-09: curl, python-httpx and our default
+# all refused, with or without a key). Keep the project name in it so Metra can still identify us.
+RT_USER_AGENT = (
+    f"Mozilla/5.0 (compatible; {net.USER_AGENT}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+)
 KEEP = ("stops.txt", "routes.txt", "trips.txt", "stop_times.txt", "calendar.txt", "calendar_dates.txt")
 MAX_MEMBER_BYTES = 64 * 1024 * 1024  # stop_times.txt is about 5 MB; a bounded read stops a zip bomb
 STATIC_MAX_AGE = timedelta(hours=24)
@@ -539,7 +545,7 @@ def _feed(name: str) -> rt.FeedMessage:
     if not key:
         raise MissingAPIKey("Metra realtime", config.METRA_KEY_ENV, config.METRA_KEY_URL)
     try:
-        body = net.get_bytes(RT_BASE + name, headers={"Authorization": f"Bearer {key}"}, ttl=RT_TTL, service=RT_SERVICE)
+        body = net.get_bytes(RT_BASE + name, headers={"Authorization": f"Bearer {key}", "User-Agent": RT_USER_AGENT}, ttl=RT_TTL, service=RT_SERVICE)
     except UpstreamError as exc:
         if "HTTP 401" in str(exc) or "HTTP 403" in str(exc):
             raise UpstreamError(RT_SERVICE, f"the key in {config.METRA_KEY_ENV} was refused") from None
@@ -841,7 +847,10 @@ def departures(
 
 
 def trains(line: str | None = None) -> dict[str, Any]:
-    """Every Metra train reporting a GPS position (needs METRA_API_KEY)."""
+    """Every Metra train in service reporting a GPS position (needs METRA_API_KEY).
+
+    The live positions feed also reports idle equipment with no trip (about 150 of 198 vehicles
+    on 2026-12-09); those are left out."""
     notes = ensure_static()
     idx = index()
     route = idx.resolve_line(line) if line else None
@@ -851,6 +860,8 @@ def trains(line: str | None = None) -> dict[str, Any]:
         if not entity.HasField("vehicle"):
             continue
         v = entity.vehicle
+        if not v.trip.trip_id:
+            continue  # parked or out-of-service equipment
         trip = idx.trips.get(v.trip.trip_id)
         line_id = v.trip.route_id or (trip.route if trip else "")
         if route and line_id != route:

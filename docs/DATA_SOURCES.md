@@ -16,7 +16,7 @@ the live endpoint unless marked otherwise.
 | Divvy GBFS 2.3 | `https://gbfs.lyft.com/gbfs/2.3/chi/en/{station_information,station_status}.json` | none | 1 h info, 30 s status |
 | OpenStreetMap Nominatim | `https://nominatim.openstreetmap.org/search` | none | 30 d disk cache (`geocode_cache.json`) |
 | Metra static GTFS | `https://schedules.metrarail.com/gtfs/schedule.zip` (~400 KB) | none | on first use, refreshed daily |
-| Metra GTFS-Realtime | `https://gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}` | `METRA_API_KEY` (bearer) | 30 s |
+| Metra GTFS-Realtime | `https://gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}` | `METRA_API_KEY` (bearer; browser User-Agent required) | 30 s |
 
 No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chicago-transit refuses
 redirects on requests that carry a key, since the key would travel with them, and stops reading at
@@ -131,12 +131,19 @@ Checked 2026-12-04.
 - Several stations share a name across systems and lines: "Western" matches `BNWESTERN` (BNSF),
   `WESTERNAVE` (MD-N, MD-W, NCS) and Western Springs; the CTA also has 'L' stations called Western.
   Metra stations are matched separately from 'L' stations.
-- Realtime: `gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}` answer 403 (Azure
-  Application Gateway) without a key. Transitland describes the key as an `api_token` query
-  parameter; Metra's API page (as summarized in search results) and two open-source clients also
-  send `Authorization: Bearer <key>`. chicago-transit sends the header so the key never sits in a
-  URL. **Not yet exercised with a real key**: the format (protobuf GTFS-Realtime), the bearer header
-  and matching trip ids between static and realtime come from documentation only.
+- Realtime: `gtfspublic.metrarr.com/gtfs/public/{tripupdates,positions,alerts}`. Exercised live
+  2026-12-09 with a real key: protobuf GTFS-Realtime, and both `Authorization: Bearer <key>` and an
+  `api_token` query parameter are accepted. chicago-transit sends the header so the key never sits
+  in a URL. Live trip ids (`UP-W_UW28_V2_A`) match static `trips.txt`.
+- The realtime host sits behind an Azure Application Gateway that filters on User-Agent
+  (2026-12-09, with a valid key): curl's default, `python-httpx/0.28`, our project UA,
+  `Mozilla/5.0`, `Mozilla/5.0 (X11; Linux x86_64)` and the same plus `AppleWebKit/537.36 (KHTML,
+  like Gecko)` all got 403; the same ending in `Chrome/140.0 Safari/537.36` got 200, including with
+  the project name inside the parentheses. A 403 therefore does not by itself mean the key is
+  wrong. `metra.RT_USER_AGENT` is that Chrome-shaped string naming this project.
+- Positions: the feed lists idle equipment too. On 2026-12-09, 51 of 198 vehicles had a trip
+  (with `vehicle.label` = train number); the rest have only a vehicle id and a position.
+  `metra.trains` skips vehicles without a trip.
 - Metra: a trip that should be running but has no trip update is on schedule. Clients poll no more
   often than every 30 s.
 - Key and license: request at https://metra.com/developers (metra.com pages return 403 to

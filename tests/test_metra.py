@@ -197,6 +197,7 @@ def test_live_delays_propagate_and_header_auth(schedule, metra_key):
     assert d["expected"] == "2026-12-07T07:13:00-06:00"
     req = [q for q in schedule.requests if q.url.path.endswith("/tripupdates")][0]
     assert req.headers["authorization"] == f"Bearer {METRA_KEY}"
+    assert "Chrome/" in req.headers["user-agent"] and "chicago-transit-cli" in req.headers["user-agent"]
     assert METRA_KEY not in str(req.url)
 
     r = metra.departures("CUS", now=at(6, 50))
@@ -272,7 +273,11 @@ def test_trains_positions(schedule, metra_key):
     other.vehicle.trip.route_id = "UP-N"
     other.vehicle.position.latitude = 41.92
     other.vehicle.position.longitude = -87.67
-    schedule.add("/positions", feed(e, other))
+    idle = rt.FeedEntity(id="v3")  # live feed shape for parked equipment: no trip, no label
+    idle.vehicle.vehicle.id = "8531"
+    idle.vehicle.position.latitude = 42.26
+    idle.vehicle.position.longitude = -87.89
+    schedule.add("/positions", feed(e, other, idle))
     r = metra.trains("BNSF")
     assert len(r["trains"]) == 1
     t = r["trains"][0]

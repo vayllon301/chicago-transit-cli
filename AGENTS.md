@@ -66,8 +66,8 @@ Added in v0.2.0: Metra in `when_to_leave` and `commute_snapshot`, `SavedPlace` M
 door-to-door rail routing (`trip` / `plan_trip`) with Loop directionality, Metra + 'L' combos,
 live next-train timing, station closure avoidance, and ADA/elevator outage checks.
 
-Metra realtime (`tripupdates`, `positions`, `alerts`): written against GTFS-Realtime docs and
-offline fixtures only, until a `METRA_API_KEY` is exercised live.
+Metra realtime (`tripupdates`, `positions`, `alerts`): exercised live 2026-12-09. The host's
+gateway refuses non-browser User-Agents (see `docs/DATA_SOURCES.md`).
 
-Next: exercise Metra realtime live with `METRA_API_KEY`; publish v0.2.0 to PyPI (`uv publish` or
+Next: publish v0.2.0 to PyPI (`uv publish` or
 tag `v0.2.0` via `.github/workflows/release.yml`).
