@@ -6,6 +6,7 @@ API keys are never logged or echoed.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -231,8 +232,8 @@ def _parse_trip(alias: str, raw: Any) -> SavedTrip:
         if raw.get(field) is not None and not isinstance(raw[field], bool):
             raise ConfigError(f"Trip {key!r}: {field} must be a boolean.")
     walk = raw.get("max_walk_minutes")
-    if walk is not None and (isinstance(walk, bool) or not isinstance(walk, (int, float))):
-        raise ConfigError(f"Trip {key!r}: max_walk_minutes must be a number.")
+    if walk is not None and (isinstance(walk, bool) or not isinstance(walk, (int, float)) or not math.isfinite(walk) or walk <= 0):
+        raise ConfigError(f"Trip {key!r}: max_walk_minutes must be a positive number.")
     return SavedTrip(
         key, text["from"], text["to"], prefer=text["prefer"], arrive_by=text["arrive_by"], depart_at=text["depart_at"],
         accessible=raw.get("accessible"), metra=raw.get("metra"), max_walk_minutes=walk,

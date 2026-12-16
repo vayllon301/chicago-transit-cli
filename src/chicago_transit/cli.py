@@ -624,7 +624,7 @@ def fmt_init(r: dict[str, Any]) -> str:
 
 
 def cmd_init(a: argparse.Namespace):
-    interactive = sys.stdin.isatty() and not (a.home or a.work or a.sync)
+    interactive = sys.stdin.isatty() and not (a.home or a.work or a.arrive_by or a.sync)
     return (
         onboard.run(
             home=a.home, work=a.work, arrive_by=a.arrive_by, sync=True if a.sync else None,
@@ -787,7 +787,12 @@ def cmd_doctor(a: argparse.Namespace):
     cfg_path = config.config_path()
     try:
         saved_count = len(config.saved_places())
-        cfg_status = f"{saved_count} saved place(s) ({cfg_path})" if cfg_path.exists() or saved_count else f"none ({cfg_path})"
+        trip_count = len(config.saved_trips())
+        if cfg_path.exists() or saved_count or trip_count:
+            trip_part = f", {trip_count} saved trip(s)" if trip_count else ""
+            cfg_status = f"{saved_count} saved place(s){trip_part} ({cfg_path})"
+        else:
+            cfg_status = f"none ({cfg_path})"
     except ChicagoTransitError as exc:
         cfg_status = f"error: {exc}"
     checks: dict[str, Any] = {

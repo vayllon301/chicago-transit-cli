@@ -59,7 +59,7 @@ def run(
 ) -> dict[str, Any]:
     """Save what is given and, when `ask` is set, prompt for the rest. Existing entries are kept.
     `say` shows progress; its text can quote a feed, so the caller makes it safe to print."""
-    if ask is None and not (home or work or sync):
+    if ask is None and not (home or work or arrive_by or sync):
         raise ValueError("Run `chicago-transit init` in a terminal, or pass --home, --work, --arrive-by and --sync.")
     known, trips = config.saved_places(), config.saved_trips()
     tables: list[str] = []

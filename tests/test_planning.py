@@ -419,6 +419,7 @@ def test_saved_trip_settings_overrides_and_reverse(http, no_keys, capsys):
     [
         ('from = "a"', "needs both"), ('from = "a"\nto = "b"\narrive_by = 9', "quote times"), ('from = "a"\nto = "b"\nvia = "c"', "unknown setting 'via'"),
         ('from = "a"\nto = "b"\narrive_by = "09:00"\ndepart_at = "08:00"', "not both"), ('from = "a"\nto = "b"\nmetra = "no"', "boolean"),
+        ('from = "a"\nto = "b"\nmax_walk_minutes = 0', "positive number"), ('from = "a"\nto = "b"\nmax_walk_minutes = nan', "positive number"),
     ],
 )
 def test_bad_saved_trips(body, message):
@@ -486,3 +487,47 @@ def test_trains_that_end_before_the_stop_are_not_boarded(destination, boards):
     leg = {"line": "Purple", "line_code": "P", "dest_hint": "Inner Loop", "stations": ["Howard", "Wilson", "Belmont"], "station_ids": ["40900", "40540", "41320"]}
     arrival = {"line": "Purple", "direction": "Service toward Loop", "destination": destination}
     assert trip._matches_leg_arrival(arrival, leg) is boards
+
+
+def test_init_arrive_by_alone_adds_commute_when_places_exist(capsys):
+    write_config('[places.home]\nstation = "40900"\n[places.work]\nstation = "41320"\n')
+    assert cli.main(["init", "--arrive-by", "09:00"]) == 0
+    assert config.saved_trips()["commute"].arrive_by == "09:00"
+
+
+def test_doctor_reports_saved_trips_and_flags_bad_trip_config(http, no_keys, capsys):
+    http.add("/routes.aspx", {"CTARoutes": {"RouteInfo": []}})
+    http.add("schedule.zip", httpx.Response(200, content=schedule_zip()))
+    write_config('[places.home]\nstation = "40900"\n[trips.commute]\nfrom = "home"\nto = "41320"\n')
+    assert cli.main(["doctor"]) == 0
+    assert "1 saved place(s), 1 saved trip(s)" in capsys.readouterr().out
+    write_config('[places.home]\nstation = "40900"\n[trips.bad]\nfrom = "home"\n')
+    assert cli.main(["doctor"]) == 0
+    assert "config: error:" in capsys.readouterr().out
+
+
+def test_arriving_by_picks_later_utc_departure_across_dst_fallback(no_keys):
+    # 2026-11-01 clocks fall back at 02:00 CDT -> 01:00 CST.
+    # For service day 2026-10-31 (Saturday), service_start is 2026-10-31 05:00 UTC.
+    # 25:45:00 = 06:45 UTC = 01:45 CDT (-05:00); 26:15:00 = 07:15 UTC = 01:15 CST (-06:00).
+    # String comparison would wrongly think "01:45...-05:00" > "01:15...-06:00".
+    p_howard, p_belmont = platform(HOWARD, "Red"), platform(BELMONT, "Red")
+    timetable.write(
+        {"d1": ("Red", "SA"), "d2": ("Red", "SA")},
+        {
+            "d1": [
+                timetable.RailStop(1, HOWARD, p_howard, 25 * 3600 + 45 * 60, 25 * 3600 + 45 * 60, "95th/Dan Ryan"),
+                timetable.RailStop(2, BELMONT, p_belmont, 26 * 3600, 26 * 3600, "95th/Dan Ryan"),
+            ],
+            "d2": [
+                timetable.RailStop(1, HOWARD, p_howard, 26 * 3600 + 15 * 60, 26 * 3600 + 15 * 60, "95th/Dan Ryan"),
+                timetable.RailStop(2, BELMONT, p_belmont, 26 * 3600 + 30 * 60, 26 * 3600 + 30 * 60, "95th/Dan Ryan"),
+            ],
+        },
+        [{"service_id": "SA", "monday": "0", "tuesday": "0", "wednesday": "0", "thursday": "0", "friday": "0", "saturday": "1", "sunday": "0", "start_date": "20261001", "end_date": "20261130"}],
+        [],
+    )
+    now = datetime(2026, 11, 1, 0, 30, tzinfo=timeutil.CHICAGO)
+    res = trip.plan_trip(HOWARD, BELMONT, arrive_by="2026-11-01T01:40:00-06:00", include_metra=False, include_alerts=False, now=now)
+    assert res["options"]
+    assert res["options"][0]["legs"][0]["board_at"] == "2026-11-01T01:15:00-06:00"

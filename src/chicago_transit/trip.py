@@ -1205,7 +1205,7 @@ class _Search:
                     f"{lg.get('line')}:{lg.get('from_map_id') or lg.get('from_stop_id')}:{lg.get('to_map_id') or lg.get('to_stop_id')}"
                     for lg in opt["legs"] if lg["mode"] in ("train", "metra")
                 )
-                if key not in best or opt["leave_at"] > best[key]["leave_at"]:
+                if key not in best or _utc(opt["leave_at"]) > _utc(best[key]["leave_at"]):
                     best[key] = opt
             if next_start is None or next_start >= deadline_utc:
                 break
@@ -1340,7 +1340,7 @@ def plan_trip(
         if not options:
             options = search.rank(search.options_at(search.clock(start_utc, planned=False)), by_deadline=False)
             if options:
-                first = min(options, key=lambda o: o["arrive_at"])
+                first = min(options, key=lambda o: _utc(o["arrive_at"]))
                 notes.append(f"No trip arrives by {deadline:%H:%M}. These leave as soon as possible; the first arrives at {timeutil.clock(first['arrive_at'])}.")
     else:
         options = search.rank(search.options_at(search.clock(start_utc, planned=bool(depart_at))), by_deadline=False)
