@@ -9,7 +9,7 @@ the official feeds.
 Try it now. This needs [uv](https://docs.astral.sh/uv/) and no API key:
 
 ```console
-$ uvx chicago-transit-cli trip "Wrigley Field, Chicago" "O'Hare"
+$ uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli trip "Wrigley Field, Chicago" "O'Hare"
 Option 1: 74.8 min (1 transfer, estimated)
 Leg        Route                Time                    Details
 ---------  -------------------  ----------------------  --------------------------------------
@@ -24,7 +24,7 @@ Blue Line  Washington → O'Hare  4m wait + 45.8m ride    17 stops
 Add it to Claude Code (other clients [below](#mcp-server)):
 
 ```bash
-claude mcp add chicago-transit -- uvx chicago-transit-cli mcp
+claude mcp add chicago-transit -- uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli mcp
 ```
 
 Then ask:
@@ -51,10 +51,10 @@ anyone else.
 
 ## Install
 
-Python 3.10 or newer. `uvx chicago-transit-cli` runs it without installing. To keep it:
+Python 3.10 or newer. `uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli` runs it without installing. To keep it:
 
 ```bash
-uv tool install chicago-transit-cli   # or: pipx install chicago-transit-cli
+uv tool install git+https://github.com/vayllon301/chicago-transit-cli
 chicago-transit doctor                # shows which keys are set and checks the feeds
 ```
 
@@ -173,7 +173,7 @@ Claude Code:
 ```bash
 claude mcp add chicago-transit \
   --env CTA_TRAIN_API_KEY=your-train-key --env CTA_BUS_API_KEY=your-bus-key \
-  -- uvx chicago-transit-cli mcp
+  -- uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli mcp
 ```
 
 Claude Desktop or any client with a JSON config:
@@ -183,7 +183,7 @@ Claude Desktop or any client with a JSON config:
   "mcpServers": {
     "chicago-transit": {
       "command": "uvx",
-      "args": ["chicago-transit-cli", "mcp"],
+      "args": ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit-cli", "mcp"],
       "env": { "CTA_TRAIN_API_KEY": "your-train-key", "CTA_BUS_API_KEY": "your-bus-key" }
     }
   }
@@ -195,7 +195,7 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.chicago-transit]
 command = "uvx"
-args = ["chicago-transit-cli", "mcp"]
+args = ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit-cli", "mcp"]
 env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 ```
 
