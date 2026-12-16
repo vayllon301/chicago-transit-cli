@@ -30,7 +30,7 @@ from chicago_transit import (
     timeutil,
     train,
 )
-from chicago_transit.errors import ChicagoTransitError, NotFound
+from chicago_transit.errors import Ambiguous, ChicagoTransitError, NotFound
 
 _METRA_TRANSFER_BUFFER_MIN = 3.0
 _CTA_TRANSFER_FRICTION_MIN = 2.0
@@ -192,6 +192,12 @@ def _resolve_endpoint(query: str, *, include_metra: bool, notes: list[str]) -> _
                 if len(tied) == 1:
                     st = tied[0]
                     return _Endpoint(text, st.name, st.lat, st.lon, "station", l_station=st)
+                if not is_addr and "metra" not in text.lower():
+                    # Several 'L' stations share the name: list them rather than pick a Metra namesake.
+                    raise Ambiguous(
+                        f"{text!r} matches {len(tied)} 'L' stations; pass a map_id, a street address, or LAT,LON.",
+                        [s.summary() for s in tied],
+                    )
         if not is_addr and include_metra:
             m_stop = _try_metra_match(text, allow_download=False, notes=notes)
             if m_stop is not None:
@@ -551,6 +557,8 @@ def _collapse_l_path(raw_path: dict[str, Any], idx: stations.StationIndex) -> tu
 def _matches_leg_arrival(arr: dict[str, Any], leg: dict[str, Any]) -> bool:
     if arr.get("schedule_fault") or arr.get("line") != leg["line"]:
         return False
+    if (arr.get("destination") or "").strip().lower() in {name.lower() for name in leg["stations"][:-1]}:
+        return False  # the train ends before the rider's stop, e.g. an off-peak Purple Line train at Howard
     hint = (leg.get("dest_hint") or "").lower()
     direction, dest, track = (arr.get("direction") or "").lower(), (arr.get("destination") or "").lower(), (arr.get("track") or "").lower()
     if hint == "outer loop":

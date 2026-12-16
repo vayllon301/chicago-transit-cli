@@ -24,7 +24,7 @@ from chicago_transit import (
     train,
     trip,
 )
-from chicago_transit.errors import ConfigError, MissingAPIKey, NotFound
+from chicago_transit.errors import Ambiguous, ConfigError, MissingAPIKey, NotFound
 
 from .conftest import load
 from .test_metra import at, schedule_zip
@@ -470,3 +470,19 @@ def test_watch_redraws_survives_errors_and_stops(http, monkeypatch, capsys):
     assert cli.main(["arrivals", "Howard", "--watch"]) == 0
     assert "error:" in capsys.readouterr().out
     assert cli.main(["arrivals", "Howard", "--watch", "--json"]) == 2
+
+
+def test_a_shared_l_name_is_never_swapped_for_a_metra_namesake(monkeypatch):
+    metra_belmont = type("Stop", (), {"name": "Belmont", "lat": 41.79, "lon": -88.03})()
+    monkeypatch.setattr(trip, "_try_metra_match", lambda *a, **k: metra_belmont)
+    with pytest.raises(Ambiguous) as err:
+        trip._resolve_endpoint("Belmont", include_metra=True, notes=[])
+    assert "'L' stations" in str(err.value) and len(err.value.candidates) == 2
+    assert trip._resolve_endpoint("Belmont Metra", include_metra=True, notes=[]).metra_stop is metra_belmont
+
+
+@pytest.mark.parametrize("destination, boards", [("Howard", False), ("Wilson", False), ("Loop", True)])
+def test_trains_that_end_before_the_stop_are_not_boarded(destination, boards):
+    leg = {"line": "Purple", "line_code": "P", "dest_hint": "Inner Loop", "stations": ["Howard", "Wilson", "Belmont"], "station_ids": ["40900", "40540", "41320"]}
+    arrival = {"line": "Purple", "direction": "Service toward Loop", "destination": destination}
+    assert trip._matches_leg_arrival(arrival, leg) is boards
