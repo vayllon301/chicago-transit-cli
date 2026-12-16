@@ -69,5 +69,10 @@ live next-train timing, station closure avoidance, and ADA/elevator outage check
 Metra realtime (`tripupdates`, `positions`, `alerts`): exercised live 2026-12-09. The host's
 gateway refuses non-browser User-Agents (see `docs/DATA_SOURCES.md`).
 
-Next: publish v0.2.0 to PyPI (`uv publish` or
-tag `v0.2.0` via `.github/workflows/release.yml`).
+Added in v0.2.1: the `chicago-transit-cli` command, so `uvx chicago-transit-cli` works, and
+`server.json` for the MCP registry.
+
+Releasing: bump `pyproject.toml`, `src/chicago_transit/__init__.py` and both versions in
+`server.json`, then push a `v*` tag. `release.yml` publishes to PyPI (trusted publisher,
+environment `pypi`), the MCP registry (GitHub OIDC) and GitHub releases. The registry checks the
+`mcp-name` comment in `README.md`, so keep it.

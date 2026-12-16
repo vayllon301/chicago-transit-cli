@@ -1,33 +1,62 @@
 # chicago-transit-cli
 
-Chicago transit data for AI agents and people. `chicago-transit` is a command-line tool and an MCP
-server built on the official CTA and City of Chicago feeds:
+<!-- mcp-name: io.github.vayllon301/chicago-transit-cli -->
 
-- **'L' trains:** arrivals at any station, live positions of every train, follow one train by run number
-- **Metra commuter rail:** timetables (no key) plus live delays, cancellations, train positions and alerts across all 11 lines
-- **When to leave:** departure timing for an 'L' station, CTA bus, or Metra station — combining walk time, buffer, ghost-train/cancellation filtering, backup waits and service alerts
-- **Door-to-door rail trips:** A → B routing over CTA 'L' and Metra with transfers, live next-train timing, ETA, active disruptions, station closure avoidance and ADA/elevator checks
-- **The Loop:** trains on the elevated ring by line and track, downtown subway trains, line status and downtown alerts, in one call
-- **Buses:** arrival predictions, live GPS positions, routes, directions and stops (Bus Tracker API v3)
-- **Alerts:** delays, planned work, reroutes, station closures and elevator outages
-- **Divvy:** live bikes, e-bikes, scooters and open docks near a place
-- **Ridership:** daily and monthly 'L' station entries and bus route boardings (Chicago Data Portal)
-- **History:** a small recorder that logs train positions to SQLite, then reports headways, gaps,
-  bunching and delay rates. CTA only serves the present, so this is how you answer "how bad was
-  the Brown Line this morning?"
+Ask your AI assistant, or your terminal, how to get around Chicago: CTA 'L' trains and buses, Metra,
+Divvy, service alerts and door-to-door rail trips. It is a command-line tool and an MCP server built on
+the official feeds.
 
-It talks to CTA directly with your own free keys: no proxy, no account with anyone else.
+Try it now. This needs [uv](https://docs.astral.sh/uv/) and no API key:
+
+```console
+$ uvx chicago-transit-cli trip "Wrigley Field, Chicago" "O'Hare"
+Option 1: 74.8 min (1 transfer, estimated)
+Leg        Route                Time                    Details
+---------  -------------------  ----------------------  --------------------------------------
+Walk       to Addison           2.9 min                 181 m
+Red Line   Addison → Lake       3.5m wait + 15.1m ride  7 stops
+Transfer   Lake → Washington    3.5 min walk            Lake/Washington Pedway transfer (free)
+Blue Line  Washington → O'Hare  4m wait + 45.8m ride    17 stops
+  ! accessibility: Washington (transfer) is not ADA accessible.
+  ! [Minor Delays] Blue Line Delays
+```
+
+Add it to Claude Code (other clients [below](#mcp-server)):
+
+```bash
+claude mcp add chicago-transit -- uvx chicago-transit-cli mcp
+```
+
+Then ask:
+
+- "Is the Blue Line OK right now?"
+- "How do I get from Wrigley Field to O'Hare without stairs?"
+- "When is the next Metra from Union Station to Aurora, and when should I leave?"
+- "Are there e-bikes near Millennium Park?"
+
+## What works without a key
+
+| No key | With free CTA and Metra keys |
+|---|---|
+| Door-to-door rail trips ('L' + Metra, transfers, closures, elevator outages) | Trips timed against live trains |
+| Line status, delays, reroutes, elevator outages | Live 'L' arrivals and the position of every train |
+| Metra timetable on all 11 lines | Live Metra delays, cancellations and positions |
+| Divvy bikes, e-bikes, scooters and docks | Bus arrivals and live bus positions |
+| 'L' station and bus route ridership history | "When should I leave?" for trains and buses |
+| Station search | A recorder for headways, gaps and bunching over time |
+
+CTA only serves the present, so the recorder is how you answer "how bad was the Brown Line this
+morning?" Requests go straight to the official feeds with your own keys: no proxy, no account with
+anyone else.
 
 ## Install
 
-Python 3.10 or newer. With [uv](https://docs.astral.sh/uv/):
+Python 3.10 or newer. `uvx chicago-transit-cli` runs it without installing. To keep it:
 
 ```bash
-uv tool install git+https://github.com/vayllon301/chicago-transit-cli
-chicago-transit doctor
+uv tool install chicago-transit-cli   # or: pipx install chicago-transit-cli
+chicago-transit doctor                # shows which keys are set and checks the feeds
 ```
-
-Or run it without installing: `uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit loop`.
 
 ## API keys
 
@@ -137,12 +166,14 @@ by default to save tokens; pass `verbose=true` to opt into the full payload.
 | `find_metra_station` | Which Metra stations are near here, or on the UP-N? Stop ids, lines, fare zones |
 | `metra_trains`, `metra_alerts` | Where are Metra trains right now, and what is disrupted? (needs `METRA_API_KEY`) |
 
+The keys are optional: leave them out to use only the keyless features.
+
 Claude Code:
 
 ```bash
 claude mcp add chicago-transit \
   --env CTA_TRAIN_API_KEY=your-train-key --env CTA_BUS_API_KEY=your-bus-key \
-  -- uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit mcp
+  -- uvx chicago-transit-cli mcp
 ```
 
 Claude Desktop or any client with a JSON config:
@@ -152,7 +183,7 @@ Claude Desktop or any client with a JSON config:
   "mcpServers": {
     "chicago-transit": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit", "mcp"],
+      "args": ["chicago-transit-cli", "mcp"],
       "env": { "CTA_TRAIN_API_KEY": "your-train-key", "CTA_BUS_API_KEY": "your-bus-key" }
     }
   }
@@ -164,7 +195,7 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.chicago-transit]
 command = "uvx"
-args = ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit", "mcp"]
+args = ["chicago-transit-cli", "mcp"]
 env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 ```
 
@@ -186,6 +217,13 @@ env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 - **Not available from CTA:** train crowding, an official CTA trip-planner API, or an archive of past arrivals.
   Bus Tracker v3 has a passenger-load field (`chicago-transit` passes it on when CTA fills it in), and `trip` / `plan_trip`
   computes rail itineraries locally from CTA 'L' topology, optional synced GTFS run times, Metra schedules and live arrivals.
+
+## Try it on Glama
+
+The [Glama listing](https://glama.ai/mcp/servers/vayllon301/chicago-transit-cli) shows the server's
+tools and quality score, and lets you test it online with the MCP Inspector before installing.
+
+[![chicago-transit-cli on Glama](https://glama.ai/mcp/servers/vayllon301/chicago-transit-cli/badges/score.svg)](https://glama.ai/mcp/servers/vayllon301/chicago-transit-cli)
 
 ## History recorder
 

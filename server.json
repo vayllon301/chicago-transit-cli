@@ -1,0 +1,41 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.vayllon301/chicago-transit-cli",
+  "title": "Chicago Transit (CTA, Metra, Divvy)",
+  "description": "Chicago CTA 'L' trains, buses, Metra and Divvy: trip planning, live arrivals, alerts and history.",
+  "repository": {
+    "url": "https://github.com/vayllon301/chicago-transit-cli",
+    "source": "github"
+  },
+  "version": "0.2.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "chicago-transit-cli",
+      "version": "0.2.1",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "environmentVariables": [
+        {
+          "name": "CTA_TRAIN_API_KEY",
+          "description": "Free CTA Train Tracker key, for live 'L' arrivals and train positions.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "CTA_BUS_API_KEY",
+          "description": "Free CTA Bus Tracker key, for bus arrivals and positions.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "METRA_API_KEY",
+          "description": "Free Metra GTFS-Realtime key, for live delays, positions and alerts.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

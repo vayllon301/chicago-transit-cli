@@ -1,6 +1,6 @@
 [project]
 name = "chicago-transit-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "CLI and MCP server that gives AI agents live and historical Chicago transit data: CTA 'L' trains, the Loop, buses, Metra, door-to-door rail routing, alerts, Divvy and ridership."
 readme = "README.md"
 license = "MIT"
@@ -26,10 +26,12 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/vayllon301/chicago-transit-cli"
+MCP-Registry = "https://registry.modelcontextprotocol.io/v0/servers?search=chicago-transit-cli"
 Issues = "https://github.com/vayllon301/chicago-transit-cli/issues"
 
 [project.scripts]
 chicago-transit = "chicago_transit.cli:main"
+chicago-transit-cli = "chicago_transit.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
