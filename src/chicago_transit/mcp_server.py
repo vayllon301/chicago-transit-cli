@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from inspect import cleandoc
 from typing import Annotated, Any, Callable, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -101,7 +102,16 @@ MetraLine = Annotated[
     str | None,
     Field(description="Metra line id or name: BNSF, UP-N, UP-NW, UP-W, MD-N, MD-W, ME (Metra Electric), RI (Rock Island), SWS, NCS, HC."),
 ]
-VerboseFlag = Annotated[bool, Field(description="Return the full, uncompacted response payload.")]
+VerboseFlag = Annotated[bool, Field(description="Return every field (ids, coordinates, timestamps, links) instead of the compact default.")]
+
+
+def _tool(annotations: ToolAnnotations) -> Callable[[Callable[..., dict[str, Any]]], Callable[..., dict[str, Any]]]:
+    """Register a tool whose docstring is its description, without the source indentation."""
+
+    def register(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        return server.tool(annotations=annotations, description=cleandoc(fn.__doc__ or ""))(fn)
+
+    return register
 
 
 def _run(
@@ -118,13 +128,18 @@ def _run(
     return result if verbose or compact_fn is None else compact_fn(result)
 
 
-@server.tool(annotations=LOCAL)
+@_tool(LOCAL)
 def saved_places() -> dict[str, Any]:
-    """List user-configured favorite place aliases (e.g. 'home', 'work') from config.toml or CHICAGO_TRANSIT_PLACES."""
+    """List the place aliases (such as "home" or "work") the user has configured on this machine, with
+    their address, station, lines, bus stops and Metra preferences.
+
+    Call it first when the user says "home", "work" or "my station", to learn which aliases exist.
+    Any alias can then be passed as a location or 'L' station to the other tools. Reads local
+    config only (config.toml or CHICAGO_TRANSIT_PLACES); count is 0 when nothing is configured."""
     return _run(places.list_saved)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def commute_snapshot(
     place: Annotated[
         str | None,
@@ -148,7 +163,14 @@ def commute_snapshot(
     ] = True,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """One-call commute briefing: next 'L' trains, optional Metra, line status, filtered alerts, nearby Divvy and optional bus."""
+    """Commute briefing for one place in a single call: next 'L' trains at its station, line status,
+    active alerts, nearby Divvy, and optionally bus and Metra departures.
+
+    Use it for "how does my commute look?". For one kind of data use the narrower tool
+    (train_arrivals, service_alerts, divvy_near); for walk-aware timing use when_to_leave; for a
+    route between two places use plan_trip. Uses the place's saved station, or else the nearest
+    'L' station. A section that fails (for example, no API key) is left out and explained in
+    `warnings` instead of failing the call. Errors if no place is given and no "home" is saved."""
     return _run(
         snapshot.commute_snapshot,
         place,
@@ -164,15 +186,21 @@ def commute_snapshot(
     )
 
 
-@server.tool(annotations=LOCAL)
+@_tool(LOCAL)
 def find_station(
-    query: Annotated[str | None, Field(description="Station name or part of it.")] = None,
+    query: Annotated[str | None, Field(description="Station name or part of it, e.g. 'Clark/Lake' or 'library'.")] = None,
     line: LineName = None,
     near: OptionalLocation = None,
-    limit: Annotated[int, Field(ge=1, le=50)] = 5,
+    limit: Annotated[int, Field(ge=1, le=50, description="Maximum stations to return (ignored when only line is given).")] = 5,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Find 'L' stations by name, line or location. Returns map ids, lines, accessibility (and platforms when verbose)."""
+    """Find CTA 'L' stations by name, by line, or by distance from a place. Returns map ids, lines
+    and whether each station is accessible; verbose=true adds platforms and their stop ids.
+
+    Use it to get a map_id when a station name is ambiguous ("Western", "Belmont"). For Metra use
+    find_metra_station, for bus stops find_bus_stops, and for every mode around a place nearby.
+    Give at least one of query, line or near. With near, results are sorted by distance and query
+    is ignored; with line alone, every station on the line is returned. No API key needed."""
 
     def go() -> dict[str, Any]:
         idx = stations.index()
@@ -191,49 +219,72 @@ def find_station(
     return _run(go, compact_fn=compact.find_station, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def train_arrivals(
     station: StationRef,
     line: LineName = None,
-    max_results: Annotated[int | None, Field(ge=1, le=50)] = None,
+    max_results: Annotated[int | None, Field(ge=1, le=50, description="Maximum arrivals to return; default is all that CTA predicts.")] = None,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Next 'L' trains at a station or saved place, with minutes, destination and live/scheduled/delayed flags."""
+    """Next CTA 'L' trains at one station: line, destination, minutes away, and whether each is live
+    or delayed.
+
+    Use it for "when is the next train at X?". To account for walking time use when_to_leave, for
+    Metra use metra_departures, and for buses bus_arrivals. live=false means a timetable entry,
+    not a tracked train; schedule_fault=true means that departure did not happen. An ambiguous
+    station name is an error listing candidate map ids. An empty list with a note means no trains
+    are predicted, so check service_alerts. Needs CTA_TRAIN_API_KEY."""
     return _run(train.arrivals, station, line=line, max_results=max_results, compact_fn=compact.train_arrivals, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def train_positions(
     lines: Annotated[list[str] | None, Field(description="Lines to include; default all eight.")] = None,
     loop_only: Annotated[bool, Field(description="Only trains whose next stop is on the elevated Loop.")] = False,
     near: OptionalLocation = None,
-    radius_m: Annotated[float, Field(gt=0, le=20000)] = 1000,
+    radius_m: Annotated[float, Field(gt=0, le=20000, description="Search radius in meters around near; ignored without near.")] = 1000,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Live location of every in-service 'L' train (one CTA request covers all lines)."""
+    """Every CTA 'L' train in service now, with run number, destination, next station and delay flag,
+    plus a count per line. verbose=true adds coordinates and heading.
+
+    Use it to see where trains are, count them, or get a run number for follow_train. For arrival
+    times at a station use train_arrivals; for a downtown overview use loop_status. Positions come
+    from track circuits, not GPS. The unfiltered list is long, so pass lines, near or loop_only when
+    you can. Needs CTA_TRAIN_API_KEY."""
     return _run(
         train.positions, lines, loop_only=loop_only, near=near, radius_m=radius_m,
         compact_fn=compact.train_positions, verbose=verbose,
     )
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def follow_train(
-    run: Annotated[str, Field(description="Run number from arrivals or positions, e.g. '412'.")],
+    run: Annotated[str, Field(description="Run number, e.g. '412': `run` in train_positions, or in train_arrivals with verbose=true.")],
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """One train's position and predicted arrival at each upcoming station."""
+    """Follow one CTA 'L' train by run number: its line, destination and predicted minutes to each
+    upcoming station. verbose=true adds its current position.
+
+    Use it for "when does this train reach X?" once you have a run number. For all trains at one
+    station use train_arrivals. Errors if no train with that run is in service. Needs
+    CTA_TRAIN_API_KEY."""
     return _run(train.follow, run, compact_fn=compact.follow_train, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def loop_status(verbose: VerboseFlag = False) -> dict[str, Any]:
-    """The Loop right now: trains on the elevated ring by line and track, downtown subway trains,
-    line status, and alerts that touch downtown stations or lines. Works without a key (alerts only)."""
+    """Overview of downtown Chicago rail now: trains on the elevated Loop by line and direction, Red
+    and Blue trains in the downtown subways, line status, and alerts touching downtown.
+
+    Use it for "how is the Loop running?". For the whole system use line_status, for one station
+    train_arrivals, and for individual trains train_positions with loop_only=true. Without
+    CTA_TRAIN_API_KEY it still returns line status and alerts, and a note says train data is
+    missing."""
     return _run(loop.status, compact_fn=compact.loop_status, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def when_to_leave(
     station: Annotated[
         str | None,
@@ -260,9 +311,19 @@ def when_to_leave(
     include_alerts: Annotated[bool, Field(description="Include active service alerts affecting this station, line, or bus route.")] = True,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Answer 'when should I leave right now?' for a CTA 'L' train, CTA bus, or Metra train. Combines
-    arrivals/timetable, walk time (given or estimated from origin), platform/curb buffer, ghost-train
-    and cancelation filtering, backup wait times, and relevant service alerts."""
+    """Tell the user when to start walking to catch the next CTA 'L' train, CTA bus or Metra train
+    from one stop, given their walk and a safety buffer.
+
+    Use it for "when should I leave?". For raw arrival times use train_arrivals, bus_arrivals or
+    metra_departures; for a route between two places use plan_trip. Choose one target: station,
+    bus_stops or metra_station; or give only origin for the nearest 'L' station, or origin with
+    bus_routes for nearby bus stops. Combining targets is an error.
+
+    Each line and direction gets an action (wait, leave_now, rush or none), a confidence, the time
+    to leave, a backup departure and the wait if the first is missed. Trains that are only
+    scheduled lower the confidence. Without walk_minutes or origin the walk counts as 0 minutes,
+    and a note says so. Covers departures from now on, not a future date. 'L' needs
+    CTA_TRAIN_API_KEY and buses CTA_BUS_API_KEY; Metra works from the timetable without a key."""
     return _run(
         leave.when_to_leave,
         station,
@@ -281,7 +342,7 @@ def when_to_leave(
     )
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def plan_trip(
     origin: Location,
     destination: Location,
@@ -290,14 +351,21 @@ def plan_trip(
         Field(description="Only route through ADA stations without active elevator outages (default: auto if a saved place sets accessible=true)."),
     ] = None,
     include_metra: Annotated[bool, Field(description="Include direct Metra and Metra + 'L' combinations.")] = True,
-    max_options: Annotated[int, Field(ge=1, le=5)] = 3,
-    max_walk_minutes: Annotated[float, Field(ge=2, le=60)] = 20.0,
+    max_options: Annotated[int, Field(ge=1, le=5, description="Maximum itineraries to return.")] = 3,
+    max_walk_minutes: Annotated[float, Field(ge=2, le=60, description="Longest walk allowed, in minutes, to the first station or from the last one.")] = 20.0,
     include_alerts: Annotated[bool, Field(description="Check active disruptions, station closures, and elevator outages along the trip.")] = True,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Plan door-to-door CTA 'L' and Metra rail itineraries between two Chicago/Chicagoland places,
-    with walk estimates, transfers, live next-train timing (when keys are set), ETA, active
-    disruptions, and ADA/elevator accessibility checks at every boarding, transfer, and exit station."""
+    """Plan a door-to-door rail trip, leaving now, between two places in the Chicago area on the CTA
+    'L' and Metra, with walks, transfers, total minutes and arrival time.
+
+    Use it for "how do I get from A to B?". It does not route by bus and cannot plan for a later
+    time. If the user already knows the stop and only needs timing, use when_to_leave.
+
+    Returns up to max_options itineraries, best first, each with its legs, accessibility issues
+    and alerts. Closed stations are avoided unless include_alerts=false. `source` says whether times are live, from a
+    timetable or estimated; 'L' waits are estimated without CTA_TRAIN_API_KEY. If nothing fits,
+    options is empty and a note suggests what to relax, such as max_walk_minutes."""
     return _run(
         trip.plan_trip,
         origin,
@@ -312,13 +380,21 @@ def plan_trip(
     )
 
 
-@server.tool(annotations=READ)
-def line_status(include_bus: bool = False, verbose: VerboseFlag = False) -> dict[str, Any]:
-    """CTA's one-line status per route, e.g. 'Normal Service', 'Planned Work', 'Significant Delays'."""
+@_tool(READ)
+def line_status(
+    include_bus: Annotated[bool, Field(description="Also return the status of every bus route (a long list).")] = False,
+    verbose: VerboseFlag = False,
+) -> dict[str, Any]:
+    """CTA's own one-phrase status for every 'L' line, such as "Normal Service", "Planned Work" or
+    "Significant Delays".
+
+    Use it for a quick "is anything wrong?" check across the system. It gives no reasons: follow
+    up with service_alerts for the cause and the stations affected. Metra is not included (use
+    metra_alerts). No API key needed."""
     return _run(alerts.route_status, rail_only=not include_bus, compact_fn=compact.line_status, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def service_alerts(
     line: LineName = None,
     station: Annotated[str | None, Field(description="Saved place alias, station name, or map id.")] = None,
@@ -331,7 +407,14 @@ def service_alerts(
     include_details: Annotated[bool, Field(description="Add the full alert text.")] = False,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Active CTA alerts: delays, planned work, reroutes, station closures and elevator outages."""
+    """Active CTA alerts with category, severity and headline: delays, reroutes, planned work, station
+    closures and elevator outages, most severe first.
+
+    Use it to explain a disruption or check a line, station or bus route. For a one-phrase status
+    per line use line_status; for Metra use metra_alerts. Filters combine with AND, and no filters
+    returns every rail alert. station matches only alerts about that station, so also check its
+    line for line-wide delays. Full text needs include_details=true; verbose=true adds dates and
+    links. No API key needed."""
     return _run(
         alerts.alerts,
         line=line,
@@ -348,34 +431,49 @@ def service_alerts(
     )
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def bus_arrivals(
     stop_ids: Annotated[list[str], Field(description="Up to 10 CTA bus stop ids (find them with find_bus_stops or bus_route_info).")],
-    routes: Annotated[list[str] | None, Field(description="Only these routes.")] = None,
-    top: Annotated[int | None, Field(ge=1, le=50)] = None,
+    routes: Annotated[list[str] | None, Field(description="Only these routes, e.g. ['22', 'X9']; default is every route at the stops.")] = None,
+    top: Annotated[int | None, Field(ge=1, le=50, description="Maximum predictions to return in total; default is all.")] = None,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Predicted bus arrivals at stops, with minutes, direction, destination and delay flags."""
+    """Predicted CTA bus arrivals at specific stops: route, direction, destination, minutes away, and
+    delayed or canceled flags.
+
+    Use it when you have stop ids; get them from find_bus_stops (by name or place) or
+    bus_route_info (by route). To account for walking time use when_to_leave. A row with
+    canceled=true will not serve the stop. An empty list with a note means no buses are predicted.
+    Needs CTA_BUS_API_KEY."""
     return _run(bus.predictions, stop_ids, routes=routes, top=top, compact_fn=compact.bus_arrivals, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def bus_vehicles(
-    routes: Annotated[list[str] | None, Field(description="Up to 10 routes.")] = None,
-    vehicle_ids: Annotated[list[str] | None, Field(description="Up to 10 bus numbers (instead of routes).")] = None,
+    routes: Annotated[list[str] | None, Field(description="Up to 10 routes, e.g. ['22'].")] = None,
+    vehicle_ids: Annotated[list[str] | None, Field(description="Up to 10 bus numbers, instead of routes: `bus` in an earlier bus_vehicles result.")] = None,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Live GPS position, heading and destination of buses on routes, or of specific buses."""
+    """Live GPS position of CTA buses, either all buses on some routes or specific buses by number,
+    with destination and delay flag. verbose=true adds heading, speed and update time.
+
+    Use it for "where is the bus?". For the time it reaches a stop use bus_arrivals. Give exactly
+    one of routes or vehicle_ids; giving both or neither is an error. Needs CTA_BUS_API_KEY."""
     return _run(bus.vehicles, routes=routes, vehicle_ids=vehicle_ids, compact_fn=compact.bus_vehicles, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def bus_route_info(
     route: Annotated[str, Field(description="Bus route, e.g. '22'.")],
     direction: Annotated[str | None, Field(description="Give a direction to list its stops, e.g. 'Northbound'.")] = None,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """A bus route's directions, or its stops (with ids) in one direction."""
+    """Look up a CTA bus route: its directions, or, when direction is given, its stops in that
+    direction with their stop ids.
+
+    Use it to get stop ids for bus_arrivals when you know the route: call it once without
+    direction, then again with one of the directions returned. If you know the intersection or
+    address instead, use find_bus_stops. Gives no arrival times. Needs CTA_BUS_API_KEY."""
     return _run(
         (lambda: bus.stops(route, direction) if direction else bus.directions(route)),
         compact_fn=compact.bus_route_info,
@@ -383,15 +481,21 @@ def bus_route_info(
     )
 
 
-@server.tool(annotations=LOCAL)
+@_tool(LOCAL)
 def find_bus_stops(
     query: Annotated[str | None, Field(description="Stop name, e.g. 'Michigan & Washington'.")] = None,
     near: OptionalLocation = None,
-    radius_m: Annotated[float, Field(gt=0, le=5000)] = 400,
-    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    radius_m: Annotated[float, Field(gt=0, le=5000, description="Search radius in meters around near; ignored without near.")] = 400,
+    limit: Annotated[int, Field(ge=1, le=50, description="Maximum stops to return.")] = 10,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Search CTA bus stops by name and/or location (needs a one-time `chicago-transit sync --gtfs`)."""
+    """Find CTA bus stops by name, by distance from a place, or both. Returns the stop ids that
+    bus_arrivals and when_to_leave take.
+
+    Use it when you know an intersection or address; if you know the route, bus_route_info lists
+    its stops. Each direction of travel has its own stop id. Give
+    query, near or both. No API key, but it errors until `chicago-transit sync --gtfs` has been
+    run once on this machine."""
 
     def go() -> dict[str, Any]:
         lat, lon = places.locate(near)[:2] if near else (None, None)
@@ -400,16 +504,22 @@ def find_bus_stops(
     return _run(go, compact_fn=compact.find_bus_stops, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def nearby(
     location: Location,
-    radius_m: Annotated[float, Field(gt=0, le=5000)] = 600,
-    include_divvy: bool = True,
-    include_bus: bool = True,
-    include_metra: bool = True,
+    radius_m: Annotated[float, Field(gt=0, le=5000, description="Search radius in meters, applied to every mode.")] = 600,
+    include_divvy: Annotated[bool, Field(description="Include Divvy stations.")] = True,
+    include_bus: Annotated[bool, Field(description="Include CTA bus stops (needs a one-time `chicago-transit sync --gtfs`).")] = True,
+    include_metra: Annotated[bool, Field(description="Include Metra stations.")] = True,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """'L' stations, Metra stations, Divvy bike stations (with live bikes and docks) and bus stops near a place."""
+    """List the transit options around one place, up to 5 of each: 'L' stations, Metra stations, CTA bus
+    stops and Divvy stations with live bikes and docks, each with its distance.
+
+    Use it for "what transit is near X?". It gives no departure times: follow up with
+    train_arrivals, bus_arrivals or metra_departures. For only one mode, or more results, use
+    find_station, find_metra_station, find_bus_stops or divvy_near. A mode whose data is missing
+    is left out and explained in notes. No API key needed."""
 
     def go() -> dict[str, Any]:
         lat, lon, label = places.locate(location)
@@ -421,55 +531,75 @@ def nearby(
     return _run(go, compact_fn=compact.nearby, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def metra_departures(
     station: Annotated[str, Field(description="Metra station name or stop id, e.g. 'Union Station', 'Ogilvie', 'Naperville', 'CUS', 'OTC'.")],
     line: MetraLine = None,
     to: Annotated[str | None, Field(description="Destination station (e.g. 'Aurora', 'Evanston') or 'inbound' / 'outbound'.")] = None,
-    limit: Annotated[int, Field(ge=1, le=30)] = 8,
-    window_minutes: Annotated[int, Field(ge=10, le=1440)] = 240,
+    limit: Annotated[int, Field(ge=1, le=30, description="Maximum departures to return.")] = 8,
+    window_minutes: Annotated[int, Field(ge=10, le=1440, description="How many minutes ahead to search; raise it late at night or on weekends.")] = 240,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Next Metra commuter trains from a station. Timetable without a key; live delays and
-    cancellations when METRA_API_KEY is set (live=false entries are scheduled, not tracked)."""
+    """Next Metra commuter trains from one station: train number, line, destination, scheduled time,
+    minutes away and status.
+
+    Use it for suburban rail. For CTA 'L' trains use train_arrivals, even where station names match
+    (Western, Clybourn); for walk-aware timing use when_to_leave with metra_station. Without
+    METRA_API_KEY times are the timetable (live=false: say "scheduled"); with it they include
+    delays, cancellations and skipped stops. An ambiguous station name is an error listing
+    candidates. An empty list with a note means nothing departs in the window."""
     return _run(
         metra.departures, station, line=line, to=to, limit=limit, window_minutes=window_minutes,
         compact_fn=compact.metra_departures, verbose=verbose,
     )
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def metra_trains(line: MetraLine = None, verbose: VerboseFlag = False) -> dict[str, Any]:
-    """Live GPS positions of Metra trains, optionally on one line (needs METRA_API_KEY)."""
+    """Live GPS positions of the Metra trains in service, with train number, line, destination,
+    coordinates and current or next stop.
+
+    Use it for "where is my Metra train?". For departure times use metra_departures; for CTA 'L'
+    trains use train_positions. Equipment that is parked or has no trip is left out. Errors
+    without METRA_API_KEY."""
     return _run(metra.trains, line, compact_fn=compact.metra_trains, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def metra_alerts(
     line: MetraLine = None,
     station: Annotated[str | None, Field(description="Metra station name or stop id.")] = None,
-    include_upcoming: bool = False,
-    include_details: bool = False,
+    include_upcoming: Annotated[bool, Field(description="Also return alerts that have not started yet, such as planned track work.")] = False,
+    include_details: Annotated[bool, Field(description="Add the full alert text and link.")] = False,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Metra service alerts (delays, track work, station notices), by line or station (needs METRA_API_KEY)."""
+    """Active Metra service alerts, such as delays, track work and station notices, with effect,
+    headline, lines and stations.
+
+    Use it to explain a Metra disruption. For CTA trains and buses use service_alerts. Filtering
+    by station also returns alerts for the lines that serve it, and system-wide alerts are always
+    included. Errors without METRA_API_KEY."""
     return _run(
         metra.alerts, line=line, station=station, include_upcoming=include_upcoming,
         compact_fn=lambda r: compact.metra_alerts(r, include_details=include_details), verbose=verbose,
     )
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def find_metra_station(
     query: Annotated[str | None, Field(description="Station name or stop id to search for.")] = None,
     near: OptionalLocation = None,
     line: MetraLine = None,
-    radius_m: Annotated[float, Field(gt=0, le=50000)] = 3000,
-    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    radius_m: Annotated[float, Field(gt=0, le=50000, description="Search radius in meters around near; ignored when query is given.")] = 3000,
+    limit: Annotated[int, Field(ge=1, le=50, description="Maximum stations to return.")] = 10,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Find Metra stations by name, line, or distance from a place (no key). Returns stop ids,
-    lines, fare zone and accessibility."""
+    """Find Metra commuter rail stations by name, by line, or by distance from a place. Returns stop
+    ids and lines; verbose=true adds fare zone and accessibility.
+
+    Use it to get the stop id for metra_departures when a name is ambiguous. For CTA 'L' stations
+    use find_station; the two systems are separate even where names match. With no query, near or
+    line it lists stations alphabetically up to limit. No API key needed."""
 
     def go() -> dict[str, Any]:
         lat, lon, label = places.locate(near) if near else (None, None, None)
@@ -481,14 +611,19 @@ def find_metra_station(
     return _run(go, compact_fn=compact.metra_stations, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def divvy_near(
     location: Location,
-    radius_m: Annotated[float, Field(gt=0, le=5000)] = 500,
-    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    radius_m: Annotated[float, Field(gt=0, le=5000, description="Search radius in meters.")] = 500,
+    limit: Annotated[int, Field(ge=1, le=50, description="Maximum stations to return.")] = 10,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Live Divvy availability near a place: classic bikes, e-bikes, scooters and open docks."""
+    """Live Divvy bike share availability near a place: classic bikes, e-bikes, scooters and open docks
+    at each station, nearest first.
+
+    Use it to find a bike or a place to return one. To see trains and buses around the place as
+    well, use nearby. Returns count 0 when no station is within radius_m, so retry with a larger
+    radius. No API key needed."""
 
     def go() -> dict[str, Any]:
         lat, lon, label = places.locate(location)
@@ -497,17 +632,22 @@ def divvy_near(
     return _run(go, compact_fn=compact.divvy_near, verbose=verbose)
 
 
-@server.tool(annotations=READ)
+@_tool(READ)
 def ridership_history(
-    kind: Literal["station", "bus_route"],
-    target: Annotated[str, Field(description="Saved place alias, station name/map id, or bus route.")],
+    kind: Annotated[Literal["station", "bus_route"], Field(description="What target is: an 'L' station or a bus route.")],
+    target: Annotated[str, Field(description="Saved place alias, station name or map id for a station; route number, e.g. '22', for a bus_route.")],
     start: Annotated[str | None, Field(description="YYYY-MM-DD; default 30 days (12 months if monthly) before end.")] = None,
     end: Annotated[str | None, Field(description="YYYY-MM-DD; default the latest published day.")] = None,
     monthly: Annotated[bool, Field(description="Stations only: monthly totals and day-type averages.")] = False,
     include_rows: Annotated[bool, Field(description="Include one row per day.")] = False,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """Historical ridership from the City of Chicago Data Portal: 'L' station entries or bus route boardings."""
+    """Historical CTA ridership from the City of Chicago Data Portal: entries at one 'L' station or
+    boardings on one bus route, as a total and weekday, Saturday and Sunday averages.
+
+    Use it for "how busy is X?" over past dates. The data lags about two months, so it cannot
+    describe today; for service reliability use station_headways or history_summary. Defaults to
+    the latest 30 published days. No API key needed."""
     fn = (
         (lambda: ridership.station(target, start=start, end=end, monthly=monthly, include_rows=include_rows))
         if kind == "station"
@@ -516,19 +656,24 @@ def ridership_history(
     return _run(fn, compact_fn=compact.ridership_history, verbose=verbose)
 
 
-@server.tool(annotations=LOCAL)
+@_tool(LOCAL)
 def history_summary(
     since: Annotated[str, Field(description="'90m', '24h', '7d' or an ISO time.")] = "24h",
     until: Annotated[str | None, Field(description="Same formats; default now.")] = None,
     line: LineName = None,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """From locally recorded positions: trains in service, distinct runs and delay share per line, plus
-    recording outages. Needs `chicago-transit record` running on this machine."""
+    """Summarize past CTA 'L' service from positions recorded on this machine: trains in service,
+    distinct runs and share of delayed observations per line, plus gaps in the recording.
+
+    Use it for "how has the Red Line been running?" over hours or days. For the time between
+    trains at one station use station_headways; for current service use line_status or
+    train_positions. Covers only periods when `chicago-transit record` was running here, and
+    errors if nothing has ever been recorded."""
     return _run(history.summary, since=since, until=until, line=line, compact_fn=compact.history_summary, verbose=verbose)
 
 
-@server.tool(annotations=LOCAL)
+@_tool(LOCAL)
 def station_headways(
     station: Annotated[str, Field(description="Saved place alias, station name, or map id.")],
     line: Annotated[str, Field(description="'L' line.")],
@@ -536,8 +681,13 @@ def station_headways(
     until: Annotated[str | None, Field(description="Same formats; default now.")] = None,
     verbose: VerboseFlag = False,
 ) -> dict[str, Any]:
-    """From locally recorded positions: time between trains passing a station per direction (median,
-    p90, max, bunching, longest gaps). Needs `chicago-transit record` running on this machine."""
+    """Measure the time between consecutive CTA 'L' trains at one station, per direction, from positions
+    recorded on this machine: median, 90th percentile, longest gaps and bunching.
+
+    Use it for "how often does the train really come?". For a line-wide view use history_summary;
+    for upcoming trains use train_arrivals. Times are accurate to about half the recording
+    interval, and gaps that span a recording outage are skipped. Errors unless
+    `chicago-transit record` has covered the period."""
     return _run(history.headways, station, line, since=since, until=until, compact_fn=compact.station_headways, verbose=verbose)
 
 

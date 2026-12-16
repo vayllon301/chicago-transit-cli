@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 
 from mcp import Client
 
@@ -65,6 +66,25 @@ def test_mcp_tools_declare_every_safety_hint():
         assert hints.destructive_hint is False, tool.name
         assert hints.idempotent_hint is True, tool.name
         assert hints.open_world_hint is not None, tool.name
+
+
+def test_mcp_tools_document_every_parameter_and_name_real_tools():
+    """Agents choose tools from these texts: no bare parameters, and no pointer to a tool that does not exist."""
+    async def go():
+        async with Client(server) as client:
+            return (await client.list_tools()).tools
+
+    tools = asyncio.run(go())
+    names = {t.name for t in tools}
+    params = {p for t in tools for p in t.input_schema["properties"]}
+    for tool in tools:
+        bare = [p for p, spec in tool.input_schema["properties"].items() if not spec.get("description")]
+        assert not bare, f"{tool.name}: {bare}"
+        assert "\n  " not in tool.description, f"{tool.name}: source indentation in the description"
+        words = set(re.findall(r"\b[a-z]+(?:_[a-z]+)*\b", tool.description)) - {tool.name}
+        assert words & names or tool.name == "saved_places", f"{tool.name} names no alternative tool"
+        unknown = {w for w in words if "_" in w} - params - names - {"map_id", "schedule_fault", "leave_now"}
+        assert not unknown, f"{tool.name}: {unknown}"
 
 
 def test_mcp_errors_are_tool_errors(http):
