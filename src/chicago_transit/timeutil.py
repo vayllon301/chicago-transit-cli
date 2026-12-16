@@ -144,15 +144,23 @@ def parse_future(value: str, reference: datetime | None = None) -> datetime:
     if hour > 23 or minute > 59:
         raise ValueError(f"Cannot read time {value!r}: {_FUTURE_HELP}")
 
+    ref_utc = ref.astimezone(timezone.utc)
+
     def at(days: int) -> datetime:
-        return datetime(ref.year, ref.month, ref.day, hour, minute, tzinfo=CHICAGO) + timedelta(days=days)
+        first = datetime(ref.year, ref.month, ref.day, hour, minute, tzinfo=CHICAGO) + timedelta(days=days)
+        # When clocks go back an hour repeats: take its second pass once the first is over.
+        second = first.replace(fold=1)
+        return second if first.astimezone(timezone.utc) <= ref_utc < second.astimezone(timezone.utc) else first
+
+    def ahead_of_now(days: int) -> bool:
+        return at(days).astimezone(timezone.utc) > ref_utc  # same-zone datetimes would compare wall clocks
 
     if day_word is None:
-        return at(0) if at(0) > ref else at(1)
+        return at(0) if ahead_of_now(0) else at(1)
     if day_word in ("today", "tomorrow"):
         return at(int(day_word == "tomorrow"))
     days = [i for i, name in enumerate(_WEEKDAYS) if len(day_word) >= 3 and name.startswith(day_word)]
     if not days:
         raise ValueError(f"Cannot read time {value!r}: {_FUTURE_HELP}")
     ahead = (days[0] - ref.weekday()) % 7
-    return at(ahead) if at(ahead) > ref else at(ahead + 7)
+    return at(ahead) if ahead_of_now(ahead) else at(ahead + 7)

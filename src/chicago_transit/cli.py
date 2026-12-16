@@ -430,6 +430,8 @@ def fmt_trip(r: dict[str, Any]) -> str:
                     extra.append("live")
                 elif lg.get("live") is False:
                     extra.append("scheduled")
+                if lg.get("untracked"):
+                    extra.append("NOT TRACKED")
                 if lg.get("delayed"):
                     extra.append("DELAYED")
                 if lg.get("next_train_at"):
@@ -624,7 +626,10 @@ def fmt_init(r: dict[str, Any]) -> str:
 def cmd_init(a: argparse.Namespace):
     interactive = sys.stdin.isatty() and not (a.home or a.work or a.sync)
     return (
-        onboard.run(home=a.home, work=a.work, arrive_by=a.arrive_by, sync=True if a.sync else None, ask=input if interactive else None),
+        onboard.run(
+            home=a.home, work=a.work, arrive_by=a.arrive_by, sync=True if a.sync else None,
+            ask=input if interactive else None, say=lambda text: print(_safe(text), file=sys.stderr),
+        ),
         fmt_init,
     )
 

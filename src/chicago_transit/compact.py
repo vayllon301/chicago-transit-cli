@@ -470,7 +470,7 @@ def _trip_leg(leg: dict[str, Any]) -> dict[str, Any]:
         **{k: leg[k] for k in ("board_at", "arrive_at", "next_train_at") if leg.get(k)},
         **({"source": leg["departure_source"]} if leg.get("departure_source") else {}),
         **({"live": bool(leg["live"])} if "live" in leg else {}),
-        **_flags(leg, "delayed"),
+        **_flags(leg, "delayed", "untracked"),
     }
 
 

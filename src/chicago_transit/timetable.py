@@ -35,14 +35,20 @@ CREATE TABLE stop_times (
 ) WITHOUT ROWID;
 """
 
-# Headsign words that mean Train Tracker direction 1; any other headsign on the line is direction 5.
-_DIRECTION_1 = {
-    "Red": ("howard",), "Blue": ("o'hare", "ohare"), "Brn": ("kimball",), "G": ("harlem",),
-    "Org": ("loop",), "P": ("linden",), "Pink": ("loop",), "Y": ("skokie", "dempster"),
+# Headsigns for Train Tracker directions 1 and 5, short turns included. Others get no direction.
+_HEADSIGNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "Red": (("howard",), ("95th",)),
+    "Blue": (("o'hare", "jefferson park", "rosemont"), ("forest park", "uic-halsted", "racine")),
+    "Brn": (("kimball",), ("loop",)),
+    "G": (("harlem",), ("ashland/63rd", "cottage grove")),
+    "Org": (("loop",), ("midway",)),
+    "P": (("linden",), ("howard", "loop")),
+    "Pink": (("loop",), ("54th",)),
+    "Y": (("skokie", "dempster"), ("howard",)),
 }
 
 _lock = threading.Lock()
-_services: tuple[Path, list[tuple[str, str, str, str]], dict[str, dict[str, bool]]] | None = None
+_services: tuple[tuple[str, int, int], list[tuple[str, str, str, str]], dict[str, dict[str, bool]]] | None = None
 
 
 @dataclass(frozen=True)
@@ -158,10 +164,16 @@ def _connect() -> sqlite3.Connection | None:
 
 
 def _load_services() -> tuple[list[tuple[str, str, str, str]], dict[str, dict[str, bool]]]:
-    """(calendar rows, {YYYYMMDD: {service_id: added}}), cached per database file."""
+    """(calendar rows, {YYYYMMDD: {service_id: added}}), cached until a sync, here or in another
+    process, replaces the database file."""
     global _services
+    try:
+        stat = path().stat()
+    except OSError:
+        return [], {}
+    key = (str(path()), stat.st_ino, stat.st_mtime_ns)
     with _lock:
-        if _services is not None and _services[0] == path():
+        if _services is not None and _services[0] == key:
             return _services[1], _services[2]
         conn = _connect()
         if conn is None:
@@ -175,7 +187,7 @@ def _load_services() -> tuple[list[tuple[str, str, str, str]], dict[str, dict[st
             return [], {}
         finally:
             conn.close()
-        _services = (path(), rows, by_date)
+        _services = (key, rows, by_date)
         return rows, by_date
 
 
@@ -315,10 +327,11 @@ def served_stations(when: datetime) -> set[str]:
 
 
 def _direction(line: lines.Line, headsign: str) -> str | None:
-    if not headsign:
-        return None
     text = headsign.lower()
-    return line.direction("1" if any(w in text for w in _DIRECTION_1[line.code]) else "5")
+    for code, words in zip(("1", "5"), _HEADSIGNS[line.code]):
+        if any(w in text for w in words):
+            return line.direction(code)
+    return None
 
 
 def arrivals(

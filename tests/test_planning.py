@@ -27,6 +27,7 @@ from chicago_transit import (
 from chicago_transit.errors import ConfigError, MissingAPIKey, NotFound
 
 from .conftest import load
+from .test_metra import at, schedule_zip
 from .test_trip import _call, _empty_alerts
 
 NOW = datetime(2026, 12, 7, 8, 0, tzinfo=timeutil.CHICAGO)  # Monday
@@ -276,6 +277,75 @@ def test_transfers_wait_for_a_real_train(http, no_keys):
     assert [lg["board_at"][11:16] for lg in legs] == ["08:02", "08:34"]
     assert legs[1]["wait_minutes"] == 6.5
     assert res["options"][0]["arrive_at"][11:16] == "08:48"
+
+
+def test_purple_shuttle_is_found_during_express_hours(http, no_keys):
+    # 08:00 on a weekday is Express time by the clock, but this timetable has no Express left.
+    shuttle = [("P", "WK", "Howard", [("40050", m), (HOWARD, m + 8)]) for m in (485, 500)]
+    sync_timetable(http, [*shuttle, *red_south(495, 510)])
+    legs = trip.plan_trip("40050", BELMONT, now=NOW, **L_ONLY)["options"][0]["legs"]
+    assert [lg["line"] for lg in legs if lg["mode"] == "train"] == ["Purple", "Red"]
+    # And an Express that runs outside those hours is used.
+    sync_timetable(http, [*red_south(805), ("P", "WK", "Loop", [("40050", 800), (HOWARD, 808), (BELMONT, 820)])])
+    res = trip.plan_trip("40050", BELMONT, depart_at="13:00", now=NOW, **L_ONLY)
+    assert res["options"][0]["transfers"] == 0 and any("Purple Line Express" in n for n in res["notes"])
+
+
+def test_a_sync_in_another_process_is_noticed(http):
+    sync_timetable(http, red_south(480), end="20261206")
+    assert not timetable.covers(NOW)
+    stale = timetable._services
+    sync_timetable(http, red_south(480))
+    timetable._services = stale  # this process never saw the sync
+    assert timetable.covers(NOW)
+
+
+def test_alerts_that_start_before_the_trip_count(http, no_keys):
+    later = {
+        "AlertId": "1", "Headline": "Elevator at Fullerton out", "Impact": "Elevator Status", "SeverityScore": "10", "MajorAlert": "0", "TBD": "0",
+        "EventStart": "2026-12-07T09:00:00", "EventEnd": "2026-12-07T23:00:00",
+        "ImpactedService": {"Service": [{"ServiceType": "T", "ServiceId": FULLERTON}]},
+    }
+    payload = _empty_alerts()
+    payload["CTAAlerts"]["Alert"] = [later]
+    http.add("/alerts.aspx", payload)
+    res = trip.plan_trip(HOWARD, FULLERTON, depart_at="10:00", include_metra=False, now=NOW)
+    assert res["options"][0]["accessibility"]["all_accessible"] is False
+    assert http.params("/alerts.aspx")[-1]["activeonly"] == "false"
+
+
+def test_trains_missing_from_train_tracker_rank_last(http):
+    express = ("P", "WK", "Loop", [(HOWARD, 483), (BELMONT, 493)])
+    sync_timetable(http, [express, *red_south(485, 495)])
+    http.add("/ttarrivals.aspx", lambda request: {"ctatt": {
+        "tmst": "2026-12-07T08:00:00", "errCd": "0", "errNm": None,
+        "eta": [eta("Red", "95th/Dan Ryan", 5, "30174")] if request.url.params.get("rt") == "Red" else [],
+    }})
+    res = trip.plan_trip(HOWARD, BELMONT, now=NOW, **L_ONLY)
+    assert [o["legs"][0]["line"] for o in res["options"][:2]] == ["Red", "Purple"]
+    assert res["options"][1]["legs"][0]["untracked"] and any("may not run" in n for n in res["notes"])
+
+
+def test_arrive_by_leaves_late_for_metra_without_an_l_timetable(http, no_keys):
+    http.add("/gtfs/schedule.zip", httpx.Response(200, content=schedule_zip()))
+    res = trip.plan_trip("40590", "Aurora", arrive_by="2026-12-07T09:00", include_alerts=False, now=at(5, 0))
+    opt = res["options"][0]
+    metra_leg = opt["legs"][-1]
+    assert metra_leg["mode"] == "metra" and metra_leg["wait_minutes"] <= 3.1
+    assert sum(trip._leg_minutes(lg) for lg in opt["legs"]) == pytest.approx(opt["total_minutes"], abs=0.6)
+
+
+def test_short_turn_headsigns_get_the_right_direction():
+    blue, red = stations.lines.get("Blue"), stations.lines.get("Red")
+    assert timetable._direction(blue, "Jefferson Park") == "O'Hare-bound"
+    assert timetable._direction(blue, "UIC-Halsted") == "Forest Park-bound"
+    assert timetable._direction(red, "Somewhere new") is None
+
+
+def test_repeated_hour_when_clocks_go_back():
+    second_pass = datetime(2026, 11, 1, 1, 30, tzinfo=timeutil.CHICAGO, fold=1)
+    assert timeutil.parse_future("01:45", second_pass).isoformat() == "2026-11-01T01:45:00-06:00"
+    assert timeutil.parse_future("01:15", second_pass).isoformat() == "2026-11-02T01:15:00-06:00"
 
 
 @pytest.mark.parametrize(

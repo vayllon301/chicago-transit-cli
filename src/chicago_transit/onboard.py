@@ -55,8 +55,10 @@ def run(
     arrive_by: str | None = None,
     sync: bool | None = None,
     ask: Callable[[str], str] | None = None,
+    say: Callable[[str], None] = lambda text: None,
 ) -> dict[str, Any]:
-    """Save what is given and, when `ask` is set, prompt for the rest. Existing entries are kept."""
+    """Save what is given and, when `ask` is set, prompt for the rest. Existing entries are kept.
+    `say` shows progress; its text can quote a feed, so the caller makes it safe to print."""
     if ask is None and not (home or work or sync):
         raise ValueError("Run `chicago-transit init` in a terminal, or pass --home, --work, --arrive-by and --sync.")
     known, trips = config.saved_places(), config.saved_trips()
@@ -79,8 +81,7 @@ def run(
             except ChicagoTransitError as exc:
                 if ask is None or given is not None:
                     raise
-                notes.append(str(exc))
-                print(exc)
+                say(str(exc))
                 query = None
                 continue
             tables.append(_toml_table(f"places.{name}", values))
@@ -103,7 +104,7 @@ def run(
             except ValueError as exc:
                 if ask is None or arrive_by is not None:
                     raise
-                print(exc)
+                say(str(exc))
         tables.append(_toml_table("trips.commute", {"from": "home", "to": "work", **({"arrive_by": when} if when else {})}))
         saved.append("trip 'commute': home → work" + (f", arriving by {when}" if when else ""))
     elif arrive_by:
@@ -118,7 +119,7 @@ def run(
     if sync is None and ask is not None and not timetable.covers(timeutil.now()):
         sync = ask("Download the CTA timetable, about 50 MB, so 'L' times work without a key? [Y/n] ").strip().lower() in ("", "y", "yes")
     if sync:
-        print("Downloading the CTA timetable (about 50 MB; takes around a minute)...")
+        say("Downloading the CTA timetable (about 50 MB; takes around a minute)...")
         gtfs.sync()
     return {
         "config": str(config.config_path()),

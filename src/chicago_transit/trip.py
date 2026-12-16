@@ -42,6 +42,7 @@ _TRANSFER_PENALTY_MIN = 1.5  # an extra transfer has to save at least this much 
 PREFERENCES = ("earliest", "fewest-transfers", "least-walking")
 
 _LIVE_HORIZON = timedelta(minutes=45)  # live predictions say nothing about trips that start later
+_TRACKED_HORIZON = timedelta(minutes=15)  # Train Tracker should already list trains this close
 _ELEVATOR_HORIZON = timedelta(hours=3)  # today's elevator status is not evidence for a later trip
 
 
@@ -224,17 +225,16 @@ def _in_effect(alert: dict[str, Any], when: datetime) -> bool:
 
 
 def _load_cta_alerts(
-    idx: stations.StationIndex, include_alerts: bool, notes: list[str], *, now_dt: datetime, trip_dt: datetime
+    idx: stations.StationIndex, include_alerts: bool, notes: list[str], *, planned: bool, now_utc: datetime, trip_dt: datetime
 ) -> _AlertContext:
     ctx = _AlertContext(set(), {}, {}, {})
     if not include_alerts:
         ctx.elevators_unknown = "Alerts were not checked, so elevator outages are unknown."
         return ctx
-    later = trip_dt - now_dt > _ELEVATOR_HORIZON
-    if later:
+    if trip_dt.astimezone(timezone.utc) - now_utc > _ELEVATOR_HORIZON:
         ctx.elevators_unknown = "Elevator status can change before this trip; check again before leaving."
     try:
-        raw_alerts = alerts.fetch_raw(active_only=not later)
+        raw_alerts = alerts.fetch_raw(active_only=not planned)
     except ChicagoTransitError as exc:
         notes.append(f"CTA alerts unavailable, so closures, delays and elevator outages were not checked: {exc}")
         ctx.elevators_unknown = "CTA alerts are unavailable, so elevator outages are unknown."
@@ -242,7 +242,7 @@ def _load_cta_alerts(
 
     for raw in raw_alerts:
         norm = alerts.normalize(raw)
-        if later and not _in_effect(norm, trip_dt):
+        if planned and not _in_effect(norm, trip_dt):
             continue
         svcs = alerts.services(raw)
         impact_low = str(raw.get("Impact") or "").lower()
@@ -503,7 +503,7 @@ def _collapse_l_path(raw_path: dict[str, Any], idx: stations.StationIndex) -> tu
             "to_map_id": edge.dst, "to_station": dst_st.name,
             "stations": [src_st.name, dst_st.name], "station_ids": [edge.src, edge.dst],
             "wait_minutes": round(wait_min, 1), "timing_source": edge.source,
-            "_seconds": edge.seconds, "_rush_only": edge.rush_only,
+            "_seconds": edge.seconds,
         }
 
     for kind, payload in raw_path["actions"]:
@@ -657,6 +657,10 @@ def _time_l_legs(
             if rides[0].headsign:
                 lg["train_destination"] = rides[0].headsign
             leg_source = "timetable"
+            feed = arrivals_cache.get((lg["from_map_id"], lg["line"])) if choosing and clk.live else None
+            if feed and board - clk.now_utc <= _TRACKED_HORIZON:
+                lg["untracked"] = True
+                _append_unique(notes, f"Train Tracker lists no matching {lg['line']} Line train at {lg['from_station']}; the {board.astimezone(timeutil.CHICAGO):%H:%M} is only in the timetable and may not run.")
 
         if board is None:
             if clk.strict:
@@ -837,7 +841,6 @@ def _finalize_option(
     """Compute door-to-door totals, ETA, summary, accessibility audit, and relevant alerts."""
     for lg in legs:
         lg.pop("_dep_utc", None)
-        lg.pop("_rush_only", None)
     if leave_utc is None and clk.planned:
         leave_utc = clk.ref_utc
 
@@ -1009,6 +1012,10 @@ def _plan_metra_options(
                 m_leg = metra.next_trip(midx, term_stop, ds_m, arrive_term_utc, dated, undated)
                 if m_leg is None:
                     continue
+                if clk.planned and l_leave_utc is None:
+                    # Estimated 'L' legs can start any time: leave later instead of waiting at the terminal.
+                    slack = max(timedelta(0), m_leg["_dep_utc"] - arrive_term_utc)
+                    l_leave_utc, arrive_term_utc = ref_utc + slack, arrive_term_utc + slack
                 m_leg["wait_minutes"] = round(max(0.0, (m_leg["_dep_utc"] - (arrive_term_utc - timedelta(minutes=_METRA_TRANSFER_BUFFER_MIN))).total_seconds() / 60.0), 1)
                 legs = [
                     *l_legs,
@@ -1066,7 +1073,22 @@ class _Search:
 
     def options_at(self, clk: _Clock) -> list[dict[str, Any]]:
         """Every option found for a rider who can leave from clk.ref_utc on, unranked."""
-        adj = rail_graph.build_edges(self.idx, include_purple_express=rail_graph.is_purple_express_hours(clk.ref_local))
+        if not clk.timetable:
+            return self._options_on(clk, express=rail_graph.is_purple_express_hours(clk.ref_local))
+        # The Purple Line runs through to the Loop or stops at Howard, and the two overlap as rush hour
+        # starts and ends: search both networks and let the timetable say which trains exist.
+        options = self._options_on(clk, express=False)
+        howard, belmont = rail_graph.PURPLE_SHUTTLE[-1], "41320"
+        if any(timetable.next_rides("P", a, b, clk.ref_utc, window_minutes=240) for a, b in ((howard, belmont), (belmont, howard))):
+            options += self._options_on(clk, express=True)
+        unique = {
+            tuple((lg.get("line"), lg.get("board_at"), lg.get("from_station"), lg.get("to_station")) for lg in o["legs"]): o
+            for o in options
+        }
+        return list(unique.values())
+
+    def _options_on(self, clk: _Clock, *, express: bool) -> list[dict[str, Any]]:
+        adj = rail_graph.build_edges(self.idx, include_purple_express=express)
         if clk.timetable:
             running = timetable.running_lines(clk.ref_utc, window_minutes=240)
             adj = {mid: [e for e in edges if e.line_code in running] for mid, edges in adj.items()}
@@ -1096,13 +1118,10 @@ class _Search:
                 pen_routes.add(route_key)
                 pen_lines.add(line_seq)
                 pen_xfers.update(xfer_ids)
-                rush_only = any(lg.get("_rush_only") for lg in legs)
                 timed = _time_l_legs(legs, clk.ref_utc, clk, self.arrivals_cache, self.notes, first=True)
                 if timed is None:
                     self.no_service = True
                     continue
-                if rush_only:
-                    _append_unique(self.notes, "Includes Purple Line Express (weekday rush hours only; off-peak transfer to Red/Brown at Howard).")
                 leave_utc, source, _ = timed
                 options.append(_finalize_option(
                     legs, clk, self.idx, None, self.alert_ctx, leave_utc=leave_utc,
@@ -1126,6 +1145,9 @@ class _Search:
             return -o["leave_in_minutes"] if by_deadline else o["total_from_now_minutes"]
 
         def key(o: dict[str, Any]) -> tuple[float, ...]:
+            return (any(lg.get("untracked") for lg in o["legs"]), *preference(o))
+
+        def preference(o: dict[str, Any]) -> tuple[float, ...]:
             if self.prefer == "fewest-transfers":
                 return (o["transfers"], clock(o), o["total_minutes"])
             if self.prefer == "least-walking":
@@ -1155,9 +1177,13 @@ class _Search:
             late = min((_utc(o["arrive_at"]) for o in found), default=deadline_utc + timedelta(minutes=30)) - deadline_utc
             at = max(self.now_utc, at - max(late, timedelta(minutes=5)))
 
+        if ok and self.prefer != "earliest" and at > self.now_utc:
+            # That start suits the fastest route. The preferred one may be slower, so begin earlier.
+            clk, _, ok = in_time(max(self.now_utc, at - timedelta(minutes=30)))
+
         # Then step forward past each departure, keeping the last one that works on every route.
         best: dict[tuple[str, ...], dict[str, Any]] = {}
-        for _ in range(40):
+        for _ in range(150):
             next_start: datetime | None = None
             for opt in ok:
                 if all(lg.get("departure_source") == "estimated" for lg in opt["legs"] if lg["mode"] in ("train", "metra")):
@@ -1239,11 +1265,14 @@ def plan_trip(
 
     notes: list[str] = []
     now_dt = timeutil.resolve_now(now)
+    now_utc = now_dt.astimezone(timezone.utc)  # compare in UTC: same-zone datetimes compare wall clocks
     start_dt = timeutil.parse_future(depart_at, now_dt) if depart_at else now_dt
     deadline = timeutil.parse_future(arrive_by, now_dt) if arrive_by else None
-    if start_dt < now_dt - timedelta(minutes=1) or (deadline is not None and deadline <= now_dt):
+    start_utc = start_dt.astimezone(timezone.utc)
+    if start_utc < now_utc - timedelta(minutes=1) or (deadline is not None and deadline.astimezone(timezone.utc) <= now_utc):
         raise ValueError(f"{'arrive_by' if deadline else 'depart_at'} {arrive_by or depart_at!r} is in the past.")
-    start_dt = max(start_dt, now_dt)
+    start_utc = max(start_utc, now_utc)
+    start_dt = start_utc.astimezone(timeutil.CHICAGO)
     trip_dt = deadline or start_dt
 
     orig = _resolve_endpoint(origin, include_metra=include_metra, notes=notes)
@@ -1251,7 +1280,7 @@ def plan_trip(
     want_accessible = accessible if accessible is not None else bool((orig.saved and orig.saved.accessible) or (dest.saved and dest.saved.accessible))
 
     idx = stations.index()
-    alert_ctx = _load_cta_alerts(idx, include_alerts, notes, now_dt=now_dt, trip_dt=trip_dt)
+    alert_ctx = _load_cta_alerts(idx, include_alerts, notes, planned=bool(depart_at or arrive_by), now_utc=now_utc, trip_dt=trip_dt)
     blocked = set(alert_ctx.closed_l_ids)
     if timetable.covers(trip_dt) and (served := timetable.served_stations(trip_dt)):
         blocked.update(set(idx.by_map_id) - served)  # closures also show when alerts are off or down
@@ -1295,10 +1324,9 @@ def plan_trip(
             notes.append(f"Metra schedule unavailable: {exc}")
 
     search = _Search(
-        orig, dest, idx, orig_l, dest_l, blocked, alert_ctx, now_dt.astimezone(timezone.utc), speed, max_walk_m, hard_limit,
+        orig, dest, idx, orig_l, dest_l, blocked, alert_ctx, now_utc, speed, max_walk_m, hard_limit,
         want_accessible, include_alerts, include_metra and metra.available(), prefer, max_options, notes,
     )
-    start_utc = start_dt.astimezone(timezone.utc)
     if deadline is not None:
         options = search.rank(search.arriving_by(deadline.astimezone(timezone.utc)), by_deadline=True)
         if not options:
@@ -1309,6 +1337,11 @@ def plan_trip(
     else:
         options = search.rank(search.options_at(search.clock(start_utc, planned=bool(depart_at))), by_deadline=False)
 
+    if any(
+        lg["mode"] == "train" and lg["line_code"] == "P" and not set(lg["station_ids"]) <= set(rail_graph.PURPLE_SHUTTLE)
+        for o in options for lg in o["legs"]
+    ):
+        notes.append("Includes Purple Line Express (weekday rush hours only; off-peak transfer to Red/Brown at Howard).")
     sources = {lg.get("departure_source") for o in options for lg in o["legs"] if lg["mode"] == "train"}
     has_metra = any(lg["mode"] == "metra" for o in options for lg in o["legs"])
     if "estimated" in sources:
@@ -1316,7 +1349,7 @@ def plan_trip(
             notes.append("The synced CTA timetable does not cover this date, so 'L' waits are estimates (run `chicago-transit sync --gtfs`).")
         elif not timetable.available():
             notes.append("CTA 'L' waits are estimates from typical headways (run `chicago-transit sync --gtfs` once for the real timetable).")
-    if sources and not config.train_key() and trip_dt - now_dt <= _LIVE_HORIZON:
+    if sources and not config.train_key() and trip_dt.astimezone(timezone.utc) - now_utc <= _LIVE_HORIZON:
         notes.append(f"CTA 'L' times are not live; set {config.TRAIN_KEY_ENV} for next-train predictions.")
     if not config.metra_key() and has_metra:
         notes.append(f"Metra times are from Metra's timetable; set {config.METRA_KEY_ENV} for live delays and cancellations.")
