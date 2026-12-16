@@ -15,7 +15,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from chicago_transit import alerts, bus, config, geo, gtfs, lines, metra, places, stations, timeutil, train
+from chicago_transit import (
+    alerts,
+    bus,
+    config,
+    geo,
+    gtfs,
+    lines,
+    metra,
+    places,
+    stations,
+    timeutil,
+    train,
+)
 from chicago_transit.errors import ChicagoTransitError, NotFound
 
 DEFAULT_TRAIN_BUFFER_MIN = 2.0
@@ -1021,6 +1033,8 @@ def _leave_train(
             saved_line_names = {lo.name for lo in saved_objs}
 
     feed = train.arrivals(stop.stop_id if stop is not None else found.map_id, line=wanted.name if wanted else None)
+    if feed.get("source") == "timetable":
+        ctx.notes.append(feed["notes"][0])
     matched_alerts = _train_alerts(found, wanted, ctx.notes) if ctx.include_alerts else []
     ref_dt = timeutil.resolve_now(ctx.now)
     feed_dt = _resolve_feed_time(feed.get("as_of"), ref_dt)

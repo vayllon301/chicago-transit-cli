@@ -12,8 +12,7 @@ from chicago_transit import cli, gtfs, leave, timeutil
 from chicago_transit.errors import NotFound
 from chicago_transit.mcp_server import server
 
-from .conftest import load
-from .test_metra import METRA_KEY, MONDAY, at, feed, schedule_zip, trip_update, unix
+from .test_metra import METRA_KEY, at, feed, schedule_zip, trip_update
 
 FROZEN_NOW = datetime(2026, 12, 7, 6, 45, 0, tzinfo=timeutil.CHICAGO)
 

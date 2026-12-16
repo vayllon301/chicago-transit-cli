@@ -44,10 +44,12 @@ def resolve_pinned_station(
 
 def list_saved() -> dict[str, Any]:
     entries = config.saved_places()
+    trips = config.saved_trips()
     return {
         "count": len(entries),
         "aliases": sorted(entries),
         "places": {name: entries[name].to_dict() for name in sorted(entries)},
+        **({"trips": {name: trips[name].to_dict() for name in sorted(trips)}} if trips else {}),
     }
 
 

@@ -7,7 +7,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from chicago_transit import config, geo, lines, net, places, stations, timeutil
+from chicago_transit import (
+    config,
+    geo,
+    lines,
+    net,
+    places,
+    stations,
+    timetable,
+    timeutil,
+)
 from chicago_transit.errors import MissingAPIKey, NotFound, UpstreamError
 from chicago_transit.geo import to_float, to_int
 
@@ -128,6 +137,28 @@ def _notes(etas: list[dict[str, Any]]) -> list[str]:
     return notes
 
 
+def _timetable_arrivals(
+    found: stations.Station, stop: stations.Stop | None, wanted: lines.Line | None, max_results: int | None
+) -> dict[str, Any]:
+    """Keyless fallback: the synced CTA timetable, in the same shape as live arrivals."""
+    now = timeutil.now()
+    etas = timetable.arrivals(
+        found.map_id, stop_id=stop.stop_id if stop else None, line=wanted.code if wanted else None,
+        now=now, limit=int(max_results) if max_results else None,
+    )
+    notes = [f"Timetable only: these are scheduled times, not tracked trains. Set {config.TRAIN_KEY_ENV} for live arrivals."]
+    if not etas:
+        notes.append("No departures in the timetable for the next hour.")
+    return {
+        "station": found.summary(),
+        **({"platform": {"stop_id": stop.stop_id, "name": stop.name}} if stop else {}),
+        "source": "timetable",
+        "as_of": timeutil.iso(now),
+        "arrivals": etas,
+        "notes": notes,
+    }
+
+
 def arrivals(station: str, line: str | None = None, max_results: int | None = None) -> dict[str, Any]:
     """Upcoming trains at a station (saved place, name, map id 4xxxx or platform stop id 3xxxx)."""
     idx = stations.index()
@@ -140,6 +171,8 @@ def arrivals(station: str, line: str | None = None, max_results: int | None = No
         params["rt"] = wanted.code
     if max_results:
         params["max"] = int(max_results)
+    if not config.train_key() and timetable.covers(timeutil.now()):
+        return _timetable_arrivals(found, stop, wanted, max_results)
     ctatt = _call("ttarrivals.aspx", params)
     etas = [normalize_eta(item, idx) for item in net.as_list(ctatt.get("eta"))]
     etas.sort(key=lambda e: e["arrival"] or "")

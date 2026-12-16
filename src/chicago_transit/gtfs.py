@@ -1,7 +1,8 @@
-"""Optional static GTFS sync, used to search CTA bus stops by name or location without a key.
+"""Optional static GTFS sync: keyless CTA bus stop search and the 'L' timetable.
 
 The CTA feed is a ~50 MB zip (https://www.transitchicago.com/downloads/sch_data/google_transit.zip,
-checked 2026-11-30). `sync()` downloads it once, keeps only stops.txt, and deletes the zip.
+checked 2026-11-30). `sync()` downloads it, keeps stops.txt, median 'L' run
+times and the 'L' timetable (`timetable.py`), and deletes the zip.
 """
 
 from __future__ import annotations
@@ -12,10 +13,11 @@ import json
 import statistics
 import threading
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from chicago_transit import config, geo, lines, net, stations, timeutil
+from chicago_transit import config, geo, lines, net, stations, timetable, timeutil
 from chicago_transit.errors import NotFound, UpstreamError
 
 GTFS_URL = "https://www.transitchicago.com/downloads/sch_data/google_transit.zip"
@@ -23,67 +25,69 @@ SERVICE = "CTA GTFS"
 KEEP = ("stops.txt",)
 RAIL_TIMES_FILE = "rail_times.json"
 MAX_MEMBER_BYTES = 64 * 1024 * 1024  # stops.txt is about 1 MB; a bounded read stops a zip bomb
-MAX_STOP_TIMES_BYTES = 200 * 1024 * 1024  # CTA stop_times.txt is ~100 MB uncompressed
+MAX_STOP_TIMES_BYTES = 512 * 1024 * 1024  # CTA stop_times.txt was 195 MB on 2026-12-16; it is streamed
 
 
-def _extract_rail_times(zf: zipfile.ZipFile, names: dict[str, str]) -> dict[str, int] | None:
-    """Derive median inter-station 'L' travel times (seconds) from GTFS trips + stop_times."""
+def _csv_rows(zf: zipfile.ZipFile, member: str, max_bytes: int) -> Iterator[dict[str, str]]:
+    """Stream a CSV member, refusing one whose declared size is over the cap (zipfile stops at that size)."""
+    if zf.getinfo(member).file_size > max_bytes:
+        raise UpstreamError(SERVICE, f"{Path(member).name} in the GTFS zip is too large")
+    with zf.open(member) as raw:
+        yield from csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline=""))
+
+
+def _read_rail_trips(
+    zf: zipfile.ZipFile, names: dict[str, str]
+) -> tuple[dict[str, tuple[str, str]], dict[str, list[timetable.RailStop]]]:
+    """'L' trips as {trip_id: (line_code, service_id)} and their stops in order."""
     if "trips.txt" not in names or "stop_times.txt" not in names:
-        return None
-    idx = stations.index()
-    stop_to_map = {sid: st.map_id for sid, st in idx.by_stop_id.items()}
-    rail_trips: dict[str, str] = {}
-    with zf.open(names["trips.txt"]) as fh:
-        raw = fh.read(MAX_MEMBER_BYTES + 1)
-    if len(raw) > MAX_MEMBER_BYTES:
-        return None
-    for r in csv.DictReader(io.StringIO(raw.decode("utf-8-sig", errors="replace"))):
-        rt = (r.get("route_id") or "").strip()
+        return {}, {}
+    trips: dict[str, tuple[str, str]] = {}
+    for r in _csv_rows(zf, names["trips.txt"], MAX_MEMBER_BYTES):
         tid = (r.get("trip_id") or "").strip()
-        line_obj = lines.find(rt)
+        line_obj = lines.find((r.get("route_id") or "").strip())
         if tid and line_obj is not None:
-            rail_trips[tid] = line_obj.code
-    if not rail_trips:
-        return None
+            trips[tid] = (line_obj.code, (r.get("service_id") or "").strip())
+    if not trips:
+        return {}, {}
 
-    # Stream stop_times.txt line-by-line (keeping bounded bytes) for rail trips only.
-    per_trip: dict[str, list[tuple[int, str, int, int]]] = {}
-    with zf.open(names["stop_times.txt"]) as raw_fh:
-        info = zf.getinfo(names["stop_times.txt"])
-        if info.file_size > MAX_STOP_TIMES_BYTES:
-            return None
-        text_fh = io.TextIOWrapper(raw_fh, encoding="utf-8-sig", errors="replace", newline="")
-        for r in csv.DictReader(text_fh):
-            tid = (r.get("trip_id") or "").strip()
-            if tid not in rail_trips:
-                continue
-            sid = (r.get("stop_id") or "").strip()
-            mid = stop_to_map.get(sid)
-            if mid is None:
-                continue
-            arr = timeutil.parse_gtfs_seconds(r.get("arrival_time"))
-            dep = timeutil.parse_gtfs_seconds(r.get("departure_time"))
-            if arr is None and dep is None:
-                continue
-            try:
-                seq = int((r.get("stop_sequence") or "0").strip())
-            except ValueError:
-                continue
-            per_trip.setdefault(tid, []).append((seq, mid, arr if arr is not None else dep, dep if dep is not None else arr))  # type: ignore[arg-type]
+    stop_to_map = {sid: st.map_id for sid, st in stations.index().by_stop_id.items()}
+    per_trip: dict[str, list[timetable.RailStop]] = {}
+    for r in _csv_rows(zf, names["stop_times.txt"], MAX_STOP_TIMES_BYTES):
+        tid = (r.get("trip_id") or "").strip()
+        if tid not in trips:
+            continue
+        sid = (r.get("stop_id") or "").strip()
+        mid = stop_to_map.get(sid)
+        if mid is None:
+            continue
+        arr = timeutil.parse_gtfs_seconds(r.get("arrival_time"))
+        dep = timeutil.parse_gtfs_seconds(r.get("departure_time"))
+        arr, dep = (arr if arr is not None else dep), (dep if dep is not None else arr)
+        if arr is None or dep is None:
+            continue
+        try:
+            seq = int((r.get("stop_sequence") or "0").strip())
+        except ValueError:
+            continue
+        per_trip.setdefault(tid, []).append(
+            timetable.RailStop(seq, mid, sid, arr, dep, (r.get("stop_headsign") or "").strip())
+        )
+    for stops in per_trip.values():
+        stops.sort(key=lambda s: s.seq)
+    return trips, per_trip
 
+
+def _rail_run_times(
+    trips: dict[str, tuple[str, str]], per_trip: dict[str, list[timetable.RailStop]]
+) -> dict[str, int]:
+    """Median inter-station 'L' travel times in seconds, keyed by 'LINE:from_map_id:to_map_id'."""
     samples: dict[str, list[int]] = {}
-    for tid, stops_seq in per_trip.items():
-        code = rail_trips[tid]
-        stops_seq.sort(key=lambda item: item[0])
-        for (_, m1, _, d1), (_, m2, a2, _) in zip(stops_seq, stops_seq[1:]):
-            if m1 == m2:
-                continue
-            delta = a2 - d1
-            if 30 <= delta <= 1800:
-                samples.setdefault(f"{code}:{m1}:{m2}", []).append(delta)
-
-    if not samples:
-        return None
+    for tid, stops in per_trip.items():
+        for a, b in zip(stops, stops[1:]):
+            delta = b.arr - a.dep
+            if a.map_id != b.map_id and 30 <= delta <= 1800:
+                samples.setdefault(f"{trips[tid][0]}:{a.map_id}:{b.map_id}", []).append(delta)
     return {k: int(round(statistics.median(vals))) for k, vals in sorted(samples.items())}
 
 
@@ -108,9 +112,15 @@ def sync() -> dict[str, Any]:
                 if len(data) > MAX_MEMBER_BYTES:
                     raise UpstreamError(SERVICE, f"{name} in the GTFS zip is too large")
                 (target / name).write_bytes(data)
-            rail_edges = _extract_rail_times(zf, names)
+            rail_trips, rail_stops = _read_rail_trips(zf, names)
+            rail_edges = _rail_run_times(rail_trips, rail_stops)
             if rail_edges:
                 (target / RAIL_TIMES_FILE).write_text(json.dumps(rail_edges, indent=1), encoding="utf-8")
+            calendar, calendar_dates = (
+                list(_csv_rows(zf, names[n], MAX_MEMBER_BYTES)) if n in names else []
+                for n in ("calendar.txt", "calendar_dates.txt")
+            )
+            scheduled_trips = timetable.write(rail_trips, rail_stops, calendar, calendar_dates)
     finally:
         zip_path.unlink(missing_ok=True)
     meta = {
@@ -125,6 +135,7 @@ def sync() -> dict[str, Any]:
         **meta,
         "bus_stops": len(bus_stops()),
         **({"rail_segments": len(rail_times())} if rail_times() else {}),
+        **({"rail_trips": scheduled_trips} if scheduled_trips else {}),
     }
 
 
@@ -138,6 +149,7 @@ def reset() -> None:
     with _lock:
         _bus_stops = None
         _rail_times = None
+    timetable.reset()
 
 
 def rail_times() -> dict[str, int]:

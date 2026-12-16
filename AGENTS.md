@@ -13,6 +13,8 @@ here is public: no private notes, no keys, no personal data.
 | `src/chicago_transit/loop.py` | `loop_status`: Loop trains, subways, downtown alerts |
 | `src/chicago_transit/leave.py` | `when_to_leave`: walk/buffer departure timing for 'L' trains, CTA buses, and Metra |
 | `src/chicago_transit/rail_graph.py`, `trip.py` | CTA 'L' directed rail topology and A → B door-to-door rail trip planner ('L' + Metra) with ADA/elevator & closure checks |
+| `src/chicago_transit/timetable.py` | 'L' timetable from synced GTFS (SQLite): next rides, keyless arrivals |
+| `src/chicago_transit/onboard.py` | `init`: writes places and the commute trip to config.toml |
 | `src/chicago_transit/stations.py` | 'L' station index, fuzzy search, Loop geography; bundled `data/l_stops.json` |
 | `src/chicago_transit/divvy.py`, `ridership.py`, `gtfs.py`, `places.py`, `geocode.py` | Divvy, Data Portal, GTFS bus stops, nearby, Nominatim geocoding |
 | `src/chicago_transit/metra.py` | Metra: static GTFS timetable (auto-downloaded) + GTFS-Realtime delays, positions, alerts |
@@ -43,6 +45,7 @@ here is public: no private notes, no keys, no personal data.
 
 ```bash
 uv sync
+uv run ruff check
 uv run pytest -q
 uv run chicago-transit doctor     # live checks; train/bus probes only run when keys are set
 ```
@@ -52,7 +55,7 @@ Refresh the bundled station list with `uv run chicago-transit sync` and copy the
 
 ## Status
 
-v0.2.0 (2026-12-08). Exercised live: Train Tracker (arrivals, positions, follow, record,
+v0.3.0 (2026-12-16). Exercised live: Train Tracker (arrivals, positions, follow, record,
 history, MCP over stdio), Bus Tracker (routes, directions, stops, predictions, vehicles, MCP over
 stdio), alerts, route status, stations, GTFS, Divvy, ridership, Metra static timetable.
 
@@ -71,6 +74,10 @@ gateway refuses non-browser User-Agents (see `docs/DATA_SOURCES.md`).
 
 Added in v0.2.1: the `chicago-transit-cli` command, so `uvx chicago-transit-cli` works, and
 `server.json` for the MCP registry.
+
+Added in v0.3.0: `depart_at` / `arrive_by` / `prefer` / `reverse` in `trip` and `plan_trip`, the 'L'
+timetable (keyless `arrivals` and `leave`), saved trips, `init`, `--watch`, ruff in CI. Trips rank by
+arrival, an explicit walking limit is hard, and accessibility is null when elevators were not checked.
 
 Releasing: bump `pyproject.toml`, `src/chicago_transit/__init__.py` and both versions in
 `server.json`, then push a `v*` tag. `release.yml` publishes to PyPI (trusted publisher,

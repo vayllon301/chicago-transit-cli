@@ -38,12 +38,12 @@ Then ask:
 
 | No key | With free CTA and Metra keys |
 |---|---|
-| Door-to-door rail trips ('L' + Metra, transfers, closures, elevator outages) | Trips timed against live trains |
+| Door-to-door rail trips ('L' + Metra, transfers, closures, elevator outages), now or planned ahead | Trips timed against live trains |
+| Scheduled 'L' times and "when should I leave?" for trains, after one `sync --gtfs` | Live "when should I leave?" for trains and buses |
 | Line status, delays, reroutes, elevator outages | Live 'L' arrivals and the position of every train |
 | Metra timetable on all 11 lines | Live Metra delays, cancellations and positions |
 | Divvy bikes, e-bikes, scooters and docks | Bus arrivals and live bus positions |
-| 'L' station and bus route ridership history | "When should I leave?" for trains and buses |
-| Station search | A recorder for headways, gaps and bunching over time |
+| 'L' station and bus route ridership history, station search | A recorder for headways, gaps and bunching over time |
 
 CTA only serves the present, so the recorder is how you answer "how bad was the Brown Line this
 morning?" Requests go straight to the official feeds with your own keys: no proxy, no account with
@@ -55,6 +55,8 @@ Python 3.10 or newer. `uvx --from git+https://github.com/vayllon301/chicago-tran
 
 ```bash
 uv tool install git+https://github.com/vayllon301/chicago-transit-cli
+chicago-transit init                  # asks for home, work and when you start; offers the CTA timetable
+chicago-transit trip commute          # when to leave, and the next train if you miss it
 chicago-transit doctor                # shows which keys are set and checks the feeds
 ```
 
@@ -78,6 +80,10 @@ chicago-transit loop                                  # the Loop right now
 chicago-transit snapshot                              # commute snapshot for saved "home" (adds Metra automatically if configured)
 chicago-transit snapshot --metra --accessible         # include nearest Metra and keep station elevator outages visible
 chicago-transit trip home "O'Hare"                    # door-to-door rail routing ('L' + Metra) with ETA, alerts and ADA/elevator check
+chicago-transit trip home work --arrive-by 09:00       # latest departures that still make it; or --depart-at "fri 17:30"
+chicago-transit trip commute --reverse                # a saved trip, backwards
+chicago-transit trip home work --prefer least-walking --max-walk 8  # or fewest-transfers; --max-walk is a hard limit
+chicago-transit trip commute --watch                  # refresh every 30 s (also arrivals, leave, loop, snapshot, bus arrivals, metra dep)
 chicago-transit trip "Washington/Wabash" Midway --accessible  # avoid non-ADA stations and active elevator outages
 chicago-transit arrivals "Clark/Lake"                 # next trains (names are fuzzy: "clark and lake" works)
 chicago-transit arrivals western --line brown         # several stations share a name; pick by line
@@ -97,7 +103,7 @@ chicago-transit stations library                      # search stations; --near 
 chicago-transit bus arrivals 1850 --route 22          # bus predictions at stop ids
 chicago-transit bus vehicles 22 36                    # live buses on routes
 chicago-transit bus stops 22 Northbound               # stop ids for a route and direction
-chicago-transit sync --gtfs                           # once: download CTA GTFS (~50 MB) for bus stop search
+chicago-transit sync --gtfs                           # download CTA GTFS (~50 MB): 'L' timetable and bus stop search
 chicago-transit bus find "Michigan & Washington"      # bus stops by name, or --near
 chicago-transit divvy "233 S Wacker Dr"               # Divvy near an address, saved place, station or LAT,LON
 chicago-transit nearby 41.8789,-87.6359               # 'L', Metra, Divvy and bus stops around a point
@@ -134,7 +140,19 @@ accessible = false         # set true to keep station elevator alerts visible an
 lat = 41.8857
 lon = -87.6309
 station = "Clark/Lake"
+
+[trips.commute]            # run with `chicago-transit trip commute`
+from = "home"
+to = "work"
+arrive_by = "09:00"        # or depart_at; optional, like everything below
+prefer = "earliest"        # earliest, fewest-transfers or least-walking
+max_walk_minutes = 10
+metra = false
+accessible = false
 ```
+
+`chicago-transit init` writes the basics for you. Options on the command line win over a saved trip's
+settings, and `--reverse` ignores its saved time.
 
 Saved aliases work everywhere a location or station is accepted (`snapshot`, `arrivals`, `nearby`,
 `divvy`, `alerts --station`, etc.), and `commute_snapshot` defaults to `"home"` when configured.
@@ -152,7 +170,7 @@ by default to save tokens; pass `verbose=true` to opt into the full payload.
 | `saved_places` | Configured favorite place aliases (`home`, `work`, ...) |
 | `loop_status` | What is happening in the Loop right now? |
 | `when_to_leave` | When should I walk out the door for my next 'L' train, CTA bus, or Metra train? |
-| `plan_trip` | How do I get from A to B by 'L'/Metra, when do I arrive, and are elevators/stations open? |
+| `plan_trip` | How do I get from A to B by 'L'/Metra, now, at a later time or to arrive by one, and are elevators/stations open? |
 | `train_arrivals` | When is the next train at a station or saved place? |
 | `train_positions` | Where is every train (optionally near a place, or on the Loop)? |
 | `follow_train` | Where is run 412 going and when does it get there? |
@@ -204,6 +222,11 @@ env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 - **Live vs scheduled.** Train Tracker mixes tracked trains with timetable entries. `live: false`
   means no train is being tracked yet for that slot; `schedule_fault: true` means its scheduled
   departure did not happen, so it may never run. Treat both as tentative.
+- **Trip times.** Each train leg says where its time comes from: `live`, `timetable` or `estimated`
+  (typical headways, when no timetable is synced). Trips starting more than 45 minutes from now never
+  use live data. CTA republishes its timetable every few weeks; `doctor` says when yours has run out.
+- **Accessibility** is three-way. `accessible: null` means no barrier is known but elevator status
+  could not be confirmed (alerts unavailable, a later trip, or a Metra leg).
 - **Minutes** follow CTA's advice: arrival time minus the time the prediction was made.
 - **Positions** come from track circuits, not GPS, so they snap to the track. Buses report GPS.
 - **The Loop.** Brown, Green, Orange, Pink and Purple trains use the elevated ring; Red and Blue

@@ -9,6 +9,7 @@ import re
 import signal
 import sys
 import threading
+import time
 from typing import Any, Callable
 
 from chicago_transit import (
@@ -24,10 +25,12 @@ from chicago_transit import (
     lines,
     loop,
     metra,
+    onboard,
     places,
     ridership,
     snapshot,
     stations,
+    timetable,
     timeutil,
     train,
     trip,
@@ -328,6 +331,14 @@ def fmt_leave(r: dict[str, Any]) -> str:
 
 def fmt_places(r: dict[str, Any]) -> str:
     entries = r.get("places") or {}
+    trips = r.get("trips") or {}
+    if trips:
+        rows = [
+            [name, t["from"], t["to"], ", ".join(f"{k.replace('_', ' ')} {t[k]}" for k in t if k not in ("from", "to"))]
+            for name, t in trips.items()
+        ]
+        trip_table = table(rows, ["Trip", "From", "To", "Settings"])
+        return _join(fmt_places({"places": entries}) + "\n" if entries else "", trip_table)
     if not entries:
         return f"No saved places configured. Add [places.<name>] to {config.config_path()}."
     has_metra = any(p.get("metra_station") for p in entries.values())
@@ -395,8 +406,12 @@ def fmt_trip(r: dict[str, Any]) -> str:
     dest = r["destination"]["label"]
     acc_tag = " [accessible only]" if r.get("accessible_only") else ""
     parts = [f"Trip: {orig} → {dest}{acc_tag}, as of {_clock(r['as_of'])}"]
+    for key, label in (("depart_at", "Leaving from"), ("arrive_by", "Arriving by")):
+        if r.get(key):
+            parts.append(f"{label} {r[key][:10]} {_clock(r[key])}")
     for i, opt in enumerate(r.get("options") or [], start=1):
-        parts.append(f"\nOption {i}: {opt['summary']}")
+        spare = f", {opt['spare_minutes']:g} min to spare" if opt.get("spare_minutes") is not None else ""
+        parts.append(f"\nOption {i}: {opt['summary']}{spare}")
         rows = []
         for lg in opt["legs"]:
             mode = lg["mode"]
@@ -417,6 +432,10 @@ def fmt_trip(r: dict[str, Any]) -> str:
                     extra.append("scheduled")
                 if lg.get("delayed"):
                     extra.append("DELAYED")
+                if lg.get("next_train_at"):
+                    extra.append(f"next {_clock(lg['next_train_at'])}")
+                if lg.get("departure_source") == "estimated":
+                    extra.append("estimated wait")
                 extra.append(f"{lg['stops']} stops")
                 rows.append([
                     f"{lg['line']} Line",
@@ -444,6 +463,9 @@ def fmt_trip(r: dict[str, Any]) -> str:
         if acc.get("issues"):
             for issue in acc["issues"]:
                 parts.append(f"  ! accessibility: {issue}")
+        elif acc.get("unverified"):
+            for reason in acc["unverified"]:
+                parts.append(f"  ? accessibility not confirmed: {reason}")
         elif acc.get("stations"):
             parts.append("  accessibility: all boarding/transfer/alighting stations ADA with no reported elevator outages")
         for a in opt.get("alerts") or []:
@@ -574,13 +596,36 @@ def cmd_trip(a: argparse.Namespace):
         trip.plan_trip(
             a.origin,
             a.destination,
+            depart_at=a.depart_at,
+            arrive_by=a.arrive_by,
+            prefer=a.prefer,
+            reverse=a.reverse,
             accessible=True if a.accessible else None,
-            include_metra=not a.no_metra,
+            include_metra=False if a.no_metra else None,
             max_options=a.max,
             max_walk_minutes=a.max_walk,
             include_alerts=not a.no_alerts,
         ),
         fmt_trip,
+    )
+
+
+def fmt_init(r: dict[str, Any]) -> str:
+    parts = [f"saved {s}" for s in r["saved"]] or ["nothing new saved"]
+    parts.append(f"config: {r['config']}")
+    parts.append(f"CTA timetable: {r['timetable']}")
+    parts.extend(f"{name}: {status}" for name, status in r["keys"].items())
+    parts.append(_notes(r))
+    if any("commute" in s for s in r["saved"]):
+        parts.append("Try: chicago-transit trip commute")
+    return _join(*parts)
+
+
+def cmd_init(a: argparse.Namespace):
+    interactive = sys.stdin.isatty() and not (a.home or a.work or a.sync)
+    return (
+        onboard.run(home=a.home, work=a.work, arrive_by=a.arrive_by, sync=True if a.sync else None, ask=input if interactive else None),
+        fmt_init,
     )
 
 
@@ -724,6 +769,14 @@ def cmd_sync(a: argparse.Namespace):
     return result, fmt_json
 
 
+def _timetable_status() -> str:
+    span = timetable.valid_range()
+    if span is None:
+        return "not synced: 'L' times need a key or are estimated (chicago-transit sync --gtfs)"
+    state = "synced" if timetable.covers(timeutil.now()) else "OUT OF DATE, run chicago-transit sync --gtfs"
+    return f"{state}, covers {span[0]} to {span[1]}"
+
+
 def cmd_doctor(a: argparse.Namespace):
     idx = stations.index()
     cfg_path = config.config_path()
@@ -739,6 +792,7 @@ def cmd_doctor(a: argparse.Namespace):
         config.TRAIN_KEY_ENV: "set" if config.train_key() else f"missing (get one at {config.TRAIN_KEY_URL})",
         config.BUS_KEY_ENV: "set" if config.bus_key() else f"missing (get one at {config.BUS_KEY_URL})",
         "stations": f"{len(idx.by_map_id)} stations, {idx.source}",
+        "cta_timetable": _timetable_status(),
         "gtfs_bus_stops": "synced" if gtfs.available() else "not synced (chicago-transit sync --gtfs)",
         config.METRA_KEY_ENV: "set" if config.metra_key() else f"missing: Metra timetable only (get one at {config.METRA_KEY_URL})",
         "metra_schedule": f"synced {metra._meta().get('synced_at')}" if metra.available() else "not downloaded yet (fetched on first use)",
@@ -764,6 +818,10 @@ def cmd_doctor(a: argparse.Namespace):
 # -- parser -----------------------------------------------------------------------------------
 
 
+MIN_WATCH_S = 15  # live feeds are cached for 15 s and update about once a minute
+_WATCHABLE = (cmd_arrivals, cmd_leave, cmd_loop, cmd_snapshot, cmd_trip, cmd_bus_arrivals, cmd_metra_departures)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON instead of a table")
@@ -784,6 +842,9 @@ def build_parser() -> argparse.ArgumentParser:
     ) -> argparse.ArgumentParser:
         sp = parent.add_parser(name, aliases=aliases, help=help_text, description=help_text, parents=[common])
         sp.set_defaults(func=func)
+        if func in _WATCHABLE:
+            sp.add_argument("--watch", action="store_true", help="keep refreshing until Ctrl-C")
+            sp.add_argument("--interval", type=int, default=30, metavar="SECONDS", help=f"seconds between refreshes with --watch (default 30, min {MIN_WATCH_S})")
         return sp
 
     sp = add("stations", cmd_stations, "Search 'L' stations by name, list by line, near a place, or the Loop.")
@@ -842,7 +903,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--upcoming", action="store_true", help="include alerts that have not started")
     sp.add_argument("--details", action="store_true", help="include full alert text")
 
-    add("places", cmd_places, "List configured favorite places from config.toml / CHICAGO_TRANSIT_PLACES.")
+    add("places", cmd_places, "List saved places and trips from config.toml / CHICAGO_TRANSIT_PLACES.")
+
+    sp = add("init", cmd_init, "Set up home, work, your commute and the CTA timetable. Asks in a terminal, or pass the options.")
+    sp.add_argument("--home", help="address, 'L' station or LAT,LON")
+    sp.add_argument("--work", help="address, 'L' station or LAT,LON")
+    sp.add_argument("--arrive-by", metavar="TIME", help="when to be at work, e.g. 09:00")
+    sp.add_argument("--sync", action="store_true", help="also download the CTA timetable (about 50 MB)")
 
     sp = add(
         "snapshot",
@@ -871,12 +938,17 @@ def build_parser() -> argparse.ArgumentParser:
         "Plan a door-to-door rail trip (CTA 'L' and Metra) with ETA, transfers, alerts and elevator/ADA check.",
         aliases=("route",),
     )
-    sp.add_argument("origin", help="saved place, station (CTA or Metra), street address, or LAT,LON")
-    sp.add_argument("destination", help="saved place, station (CTA or Metra), street address, or LAT,LON")
+    sp.add_argument("origin", help="saved place, station (CTA or Metra), street address, or LAT,LON; alone, the name of a saved trip")
+    sp.add_argument("destination", nargs="?", help="saved place, station (CTA or Metra), street address, or LAT,LON")
+    when = sp.add_mutually_exclusive_group()
+    when.add_argument("--depart-at", metavar="TIME", help="leave at or after: 17:30, 9am, 'tomorrow 08:00', 'fri 17:30', +30m or an ISO time")
+    when.add_argument("--arrive-by", metavar="TIME", help="latest departure that still arrives by this time")
+    sp.add_argument("--prefer", choices=trip.PREFERENCES, help="what to rank first (default earliest)")
+    sp.add_argument("--reverse", action="store_true", help="plan the way back")
     sp.add_argument("--accessible", action="store_true", help="only use ADA stations without active elevator outages")
     sp.add_argument("--no-metra", action="store_true", help="CTA 'L' only (exclude Metra)")
     sp.add_argument("--max", type=int, default=3, help="max route options (default 3)")
-    sp.add_argument("--max-walk", type=float, default=20.0, help="max walk to/from a station in minutes (default 20)")
+    sp.add_argument("--max-walk", type=float, help="most minutes to walk to or from a station (default 20, or 2.5 km for Metra)")
     sp.add_argument("--no-alerts", action="store_true", help="skip live CTA/Metra alert and elevator checks")
 
     bp = add("bus", None, "CTA buses (needs CTA_BUS_API_KEY, except `bus find`).")
@@ -967,7 +1039,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--until")
     sp.add_argument("--db")
 
-    sp = add("sync", cmd_sync, "Refresh the 'L' station list (default) or download GTFS bus stops.")
+    sp = add("sync", cmd_sync, "Refresh the 'L' station list (default) or download the CTA timetable and bus stops.")
     sp.add_argument("--stations", action="store_true")
     sp.add_argument("--gtfs", action="store_true")
     sp.add_argument("--metra", action="store_true", help="download Metra's schedule (about 400 KB; also done on first use)")
@@ -1012,6 +1084,29 @@ def _compact_result(func: Callable, args: argparse.Namespace, result: Any) -> An
     return compactor(result) if compactor is not None else result
 
 
+def _watch(args: argparse.Namespace) -> int:
+    """Redraw the command's table every --interval seconds. A failed refresh is shown and retried."""
+    if getattr(args, "json", False) or getattr(args, "compact", False):
+        print("error: --watch prints tables; drop --json or --compact", file=sys.stderr)
+        return 2
+    interval = max(MIN_WATCH_S, args.interval)
+    try:
+        while True:
+            try:
+                result, formatter = args.func(args)
+                text = formatter(result)
+            except ChicagoTransitError as exc:
+                text = f"error: {exc}"
+            if sys.stdout.isatty():
+                print("\x1b[2J\x1b[H", end="")
+            print(_safe(text))
+            print(f"\n{timeutil.now():%H:%M:%S}, refreshing every {interval} s. Ctrl-C to stop.", flush=True)
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print()
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1025,6 +1120,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     try:
+        if getattr(args, "watch", False):
+            return _watch(args)
         result, formatter = func(args)
     except ChicagoTransitError as exc:
         print(_safe(f"error: {exc}"), file=sys.stderr)

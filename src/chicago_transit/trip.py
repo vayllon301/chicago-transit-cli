@@ -26,6 +26,7 @@ from chicago_transit import (
     places,
     rail_graph,
     stations,
+    timetable,
     timeutil,
     train,
 )
@@ -34,7 +35,14 @@ from chicago_transit.errors import ChicagoTransitError, NotFound
 _METRA_TRANSFER_BUFFER_MIN = 3.0
 _CTA_TRANSFER_FRICTION_MIN = 2.0
 _MAX_L_TRANSFERS = 2
-_MAX_METRA_WALK_M = 2500.0
+_DEFAULT_MAX_WALK_MIN = 20.0
+_MAX_METRA_WALK_M = 2500.0  # applies only when the caller sets no walking limit
+_TRANSFER_PENALTY_MIN = 1.5  # an extra transfer has to save at least this much to rank first
+
+PREFERENCES = ("earliest", "fewest-transfers", "least-walking")
+
+_LIVE_HORIZON = timedelta(minutes=45)  # live predictions say nothing about trips that start later
+_ELEVATOR_HORIZON = timedelta(hours=3)  # today's elevator status is not evidence for a later trip
 
 
 @dataclass
@@ -64,6 +72,23 @@ class _AlertContext:
     elevator_outages: dict[str, list[dict[str, Any]]]
     station_disruptions: dict[str, list[dict[str, Any]]]
     line_disruptions: dict[str, list[dict[str, Any]]]
+    elevators_unknown: str | None = None  # why outages could not be checked
+
+
+@dataclass(frozen=True)
+class _Clock:
+    """When the rider asks, when the trip may start, and which timing data applies to it."""
+
+    now_utc: datetime
+    ref_utc: datetime
+    live: bool
+    timetable: bool
+    planned: bool  # depart_at or arrive_by was given
+    strict: bool = False  # arrive_by: keep the platform buffer and allow a full headway of waiting
+
+    @property
+    def ref_local(self) -> datetime:
+        return self.ref_utc.astimezone(timeutil.CHICAGO)
 
 
 def _walk_minutes(distance_m: float, speed_mps: float) -> float:
@@ -93,15 +118,19 @@ def _walk_leg(
     return {"mode": "walk", id_key: stop_id, direction: name, "distance_m": round(distance_m), "minutes": minutes}
 
 
-def _metra_leave_timing(dep_utc: datetime, ref_utc: datetime, walk_min: float) -> tuple[str, float, float]:
-    """Return (leave_at_iso, leave_in_min, wait_at_station_min) for boarding a Metra leg from origin."""
-    lead_s = int(math.ceil((walk_min + _METRA_TRANSFER_BUFFER_MIN) * 60.0))
-    leave_utc = max(ref_utc, dep_utc - timedelta(seconds=lead_s))
-    leave_at = timeutil.iso(leave_utc.astimezone(timeutil.CHICAGO))
-    assert leave_at is not None
-    leave_in = round(max(0.0, (leave_utc - ref_utc).total_seconds() / 60.0), 1)
-    wait_min = round(max(0.0, (dep_utc - (leave_utc + timedelta(minutes=walk_min))).total_seconds() / 60.0), 1)
-    return leave_at, leave_in, wait_min
+def _leave_for(dep_utc: datetime, ref_utc: datetime, walk_min: float, buffer_min: float) -> tuple[datetime, float]:
+    """(when to leave, minutes waiting at the station) to board at dep_utc with the buffer to spare."""
+    leave_utc = max(ref_utc, dep_utc - timedelta(seconds=math.ceil((walk_min + buffer_min) * 60.0)))
+    wait_s = (dep_utc - leave_utc).total_seconds() - walk_min * 60.0
+    return leave_utc, round(max(0.0, wait_s / 60.0), 1)
+
+
+def _local_iso(dt: datetime) -> str:
+    return dt.astimezone(timeutil.CHICAGO).isoformat(timespec="seconds")
+
+
+def _utc(iso: str) -> datetime:
+    return datetime.fromisoformat(iso).astimezone(timezone.utc)
 
 
 # -- endpoint & alert loading -----------------------------------------------------------------
@@ -179,18 +208,42 @@ def _resolve_endpoint(query: str, *, include_metra: bool, notes: list[str]) -> _
         raise
 
 
-def _load_cta_alerts(idx: stations.StationIndex, include_alerts: bool, notes: list[str]) -> _AlertContext:
+def _in_effect(alert: dict[str, Any], when: datetime) -> bool:
+    """Whether a normalized alert's window includes `when`. Missing or unreadable bounds stay open."""
+
+    def bound(value: str | None) -> datetime | None:
+        try:
+            return timeutil.resolve_now(datetime.fromisoformat(value)) if value else None
+        except ValueError:
+            return None
+
+    start, end = bound(alert.get("start")), bound(alert.get("end"))
+    if end is not None and (end.hour, end.minute) == (0, 0):
+        end += timedelta(days=1)  # CTA gives date-only ends; the alert runs through that day
+    return (start is None or start <= when) and (end is None or alert.get("open_ended") or when <= end)
+
+
+def _load_cta_alerts(
+    idx: stations.StationIndex, include_alerts: bool, notes: list[str], *, now_dt: datetime, trip_dt: datetime
+) -> _AlertContext:
     ctx = _AlertContext(set(), {}, {}, {})
     if not include_alerts:
+        ctx.elevators_unknown = "Alerts were not checked, so elevator outages are unknown."
         return ctx
+    later = trip_dt - now_dt > _ELEVATOR_HORIZON
+    if later:
+        ctx.elevators_unknown = "Elevator status can change before this trip; check again before leaving."
     try:
-        raw_alerts = alerts.fetch_raw(active_only=True)
+        raw_alerts = alerts.fetch_raw(active_only=not later)
     except ChicagoTransitError as exc:
-        notes.append(f"CTA alerts unavailable: {exc}")
+        notes.append(f"CTA alerts unavailable, so closures, delays and elevator outages were not checked: {exc}")
+        ctx.elevators_unknown = "CTA alerts are unavailable, so elevator outages are unknown."
         return ctx
 
     for raw in raw_alerts:
         norm = alerts.normalize(raw)
+        if later and not _in_effect(norm, trip_dt):
+            continue
         svcs = alerts.services(raw)
         impact_low = str(raw.get("Impact") or "").lower()
         is_elev = alerts.is_elevator(raw)
@@ -226,38 +279,39 @@ def _candidate_l_stations(
     max_walk_m: float,
     blocked: set[str],
     *,
+    hard_limit: bool,
     want_accessible: bool,
     role: str,
     notes: list[str],
 ) -> list[tuple[stations.Station, float]]:
-    if ep.l_station is not None:
-        st = ep.l_station
+    """Stations to board or leave at, each within max_walk_m. Only a saved place's own pinned station
+    may be farther, and only when the caller set no limit (hard_limit=False)."""
+    pool = [(s, d) for s, d in idx.nearest(ep.lat, ep.lon, limit=30, radius_m=max_walk_m) if s.map_id not in blocked]
+    st = ep.l_station
+    if st is not None:
         walk_m = 0.0 if ep.source == "station" else geo.distance_m(ep.lat, ep.lon, st.lat, st.lon)
-        if st.map_id not in blocked:
+        if st.map_id in blocked:
+            why = "not currently accessible (non-ADA, closed or elevator outage)" if want_accessible else "closed"
+            kind = "accessible" if want_accessible else "open"
+            if not pool:
+                notes.append(f"{role.title()} station {st.name} is {why} and no {kind} 'L' station is within {max_walk_m:.0f} m.")
+                return []
+            notes.append(f"{role.title()} station {st.name} is {why}; routing via nearby {kind} station(s) instead.")
+            return pool[:3]
+        if hard_limit and walk_m > max_walk_m:
+            notes.append(f"Saved station {st.name} is farther than the walking limit; looking for a closer one.")
+        else:
             chosen = [(st, walk_m)]
             seen_lines = set(st.lines)
             for alt, d in idx.nearest(st.lat, st.lon, limit=8, radius_m=350.0):
-                if alt.map_id != st.map_id and alt.map_id not in blocked and (set(alt.lines) - seen_lines):
-                    alt_walk = d if ep.source == "station" else geo.distance_m(ep.lat, ep.lon, alt.lat, alt.lon)
+                alt_walk = d if ep.source == "station" else geo.distance_m(ep.lat, ep.lon, alt.lat, alt.lon)
+                if alt.map_id != st.map_id and alt.map_id not in blocked and alt_walk <= max_walk_m and set(alt.lines) - seen_lines:
                     chosen.append((alt, alt_walk))
                     seen_lines.update(alt.lines)
                     if len(chosen) >= 3:
                         break
             return chosen
 
-        alts = [(s, d) for s, d in idx.nearest(ep.lat, ep.lon, limit=25, radius_m=max(max_walk_m, 1200.0)) if s.map_id not in blocked][:3]
-        if want_accessible:
-            if alts:
-                notes.append(f"{role.title()} station {st.name} is not currently accessible (non-ADA or elevator outage); routing via nearby accessible station(s) instead.")
-                return alts
-            notes.append(f"{role.title()} station {st.name} is not currently accessible and no accessible 'L' station is within {max_walk_m:.0f} m.")
-            return []
-        if alts:
-            notes.append(f"{role.title()} station {st.name} has an active closure; routing via nearby open station(s).")
-            return alts
-        return [(st, walk_m)]
-
-    pool = [(s, d) for s, d in idx.nearest(ep.lat, ep.lon, limit=30, radius_m=max_walk_m) if s.map_id not in blocked]
     if not pool:
         return []
     chosen = [pool[0]]
@@ -319,6 +373,8 @@ def _dijkstra_l(
     penalized_routes: set[tuple[tuple[str, ...], tuple[str, ...]]] | None = None,
     penalized_lines: set[tuple[str, ...]] | None = None,
     penalized_transfers: set[str] | None = None,
+    max_transfers: int = _MAX_L_TRANSFERS,
+    walk_weight: float = 1.0,
 ) -> dict[str, Any] | None:
     """Find lowest-cost 'L' rail path from candidate origins to candidate destinations."""
     if not origins or not dests:
@@ -348,7 +404,7 @@ def _dijkstra_l(
 
     for st, walk_m in origins:
         w_min = _walk_minutes(walk_m, speed_mps)
-        push((st.map_id, None, 0), w_min, None, ("start", (st.map_id, round(walk_m), w_min)))
+        push((st.map_id, None, 0), w_min * walk_weight, None, ("start", (st.map_id, round(walk_m), w_min)))
 
     best_total = float("inf")
     best_goal: tuple[str, str | None, int] | None = None
@@ -365,7 +421,7 @@ def _dijkstra_l(
             line_seq, xfer_seq, visited_ok = _inspect_candidate_path(state, prev, u)
             if not visited_ok:
                 continue
-            total = cost + _walk_minutes(dests[u][1], speed_mps)
+            total = cost + _walk_minutes(dests[u][1], speed_mps) * walk_weight
             if (line_seq, xfer_seq) in pen_routes:
                 total += 40.0
             elif line_seq in pen_lines:
@@ -380,7 +436,7 @@ def _dijkstra_l(
             elif edge.service == svc:
                 push((edge.dst, edge.next_service, xfers), cost + edge.seconds / 60.0, state, ("ride", edge))
 
-        if svc is None or xfers >= _MAX_L_TRANSFERS or u in blocked_transfers:
+        if svc is None or xfers >= max_transfers or u in blocked_transfers:
             continue
 
         # Same-station transfer (only allow same-line branch transfer at Garfield 40510 for Green branches).
@@ -395,7 +451,7 @@ def _dijkstra_l(
             extra = 6.0 if u in pen_xfer else 0.0
             push(
                 (edge.dst, edge.next_service, xfers + 1),
-                cost + walk_t + wait_t + _CTA_TRANSFER_FRICTION_MIN + extra + edge.seconds / 60.0,
+                cost + walk_t * walk_weight + wait_t + _CTA_TRANSFER_FRICTION_MIN + extra + edge.seconds / 60.0,
                 state, ("xfer_ride", (u, walk_t, wait_t, edge)),
             )
 
@@ -404,7 +460,7 @@ def _dijkstra_l(
             if v in blocked_transfers:
                 continue
             extra = 6.0 if (u in pen_xfer or v in pen_xfer) else 0.0
-            push((v, None, xfers + 1), cost + w_min + _CTA_TRANSFER_FRICTION_MIN + extra, state, ("walk_xfer", (u, v, w_min, label, free)))
+            push((v, None, xfers + 1), cost + w_min * walk_weight + _CTA_TRANSFER_FRICTION_MIN + extra, state, ("walk_xfer", (u, v, w_min, label, free)))
 
     if best_goal is None:
         return None
@@ -510,61 +566,114 @@ def _matches_leg_arrival(arr: dict[str, Any], leg: dict[str, Any]) -> bool:
     return hint in direction or hint in dest
 
 
-def _enrich_first_l_leg(
-    legs: list[dict[str, Any]],
-    ref_dt: datetime,
+def _live_boarding(
+    leg: dict[str, Any],
+    walk_min: float,
+    clk: _Clock,
     arrivals_cache: dict[tuple[str, str], dict[str, Any] | None],
     notes: list[str],
-) -> tuple[str | None, float | None, str]:
-    """Attach live CTA next-train departure timing to the first 'L' leg when CTA_TRAIN_API_KEY is set."""
-    leg = next((lg for lg in legs if lg["mode"] == "train" and lg["system"] == "cta"), None)
-    if leg is None or not config.train_key():
-        return None, None, "estimated"
-
-    walk_min = legs[0]["minutes"] if legs and legs[0]["mode"] == "walk" else 0.0
-    lead_s = int(math.ceil((walk_min + leave.DEFAULT_TRAIN_BUFFER_MIN) * 60.0))
+) -> tuple[datetime, dict[str, Any], datetime | None] | None:
+    """(boarding time, Train Tracker row, following train) for the first 'L' leg, or None."""
+    if not clk.live or not config.train_key():
+        return None
     cache_key = (leg["from_map_id"], leg["line"])
     if cache_key not in arrivals_cache:
         try:
             arrivals_cache[cache_key] = train.arrivals(leg["from_map_id"], line=leg["line"])
         except ChicagoTransitError as exc:
             arrivals_cache[cache_key] = None
-            _append_unique(notes, f"Live CTA train arrivals unavailable ({exc}); using schedule wait estimates.")
-
+            _append_unique(notes, f"Live CTA train arrivals unavailable ({exc}); using scheduled or estimated times.")
     feed = arrivals_cache[cache_key]
     if not feed:
-        return None, None, "estimated"
+        return None
 
-    ref_utc = ref_dt.astimezone(timezone.utc)
     candidates: list[tuple[datetime, dict[str, Any]]] = []
     for arr in feed.get("arrivals") or []:
         if not _matches_leg_arrival(arr, leg) or not arr.get("arrival"):
             continue
         try:
-            arr_utc = datetime.fromisoformat(arr["arrival"]).astimezone(timezone.utc)
+            arr_utc = _utc(arr["arrival"])
         except ValueError:
             continue
-        if (arr_utc - ref_utc).total_seconds() >= walk_min * 60.0:
+        if (arr_utc - clk.ref_utc).total_seconds() >= walk_min * 60.0:
             candidates.append((arr_utc, arr))
-    if not candidates:
-        return None, None, "estimated"
-
     candidates.sort(key=lambda pair: (pair[0], int(not pair[1].get("live", True))))
-    comfortable = [c for c in candidates if (c[0] - ref_utc).total_seconds() >= lead_s]
+    lead_s = math.ceil((walk_min + leave.DEFAULT_TRAIN_BUFFER_MIN) * 60.0)
+    comfortable = [c for c in candidates if (c[0] - clk.ref_utc).total_seconds() >= lead_s]
     live_comf = [c for c in comfortable if c[1].get("live")]
-    arr_utc, arr = (live_comf[0] if live_comf else comfortable[0]) if comfortable else candidates[0]
+    pool = live_comf or comfortable or ([] if clk.strict else candidates)
+    if not pool:
+        return None
+    arr_utc, arr = pool[0]
+    return arr_utc, arr, next((c[0] for c in candidates if c[0] > arr_utc), None)
 
-    leave_utc = max(ref_utc, arr_utc - timedelta(seconds=lead_s))
-    leave_in = round(max(0.0, (leave_utc - ref_utc).total_seconds() / 60.0), 1)
-    leg["board_at"] = timeutil.iso(arr_utc.astimezone(timeutil.CHICAGO))
-    leg["wait_minutes"] = round(max(0.0, (arr_utc - (leave_utc + timedelta(seconds=walk_min * 60.0))).total_seconds() / 60.0), 1)
-    leg["live"] = bool(arr.get("live"))
-    leg["delayed"] = bool(arr.get("delayed"))
-    if arr.get("run"):
-        leg["run"] = arr["run"]
-    if arr.get("destination"):
-        leg["train_destination"] = arr["destination"]
-    return timeutil.iso(leave_utc.astimezone(timeutil.CHICAGO)), leave_in, ("live" if arr.get("live") else "scheduled")
+
+def _time_l_legs(
+    legs: list[dict[str, Any]],
+    start_utc: datetime,
+    clk: _Clock,
+    arrivals_cache: dict[tuple[str, str], dict[str, Any] | None],
+    notes: list[str],
+    *,
+    first: bool,
+) -> tuple[datetime | None, str, datetime] | None:
+    """Put each 'L' leg on a real train where data allows: live for the first one, else the timetable,
+    else a headway estimate. `first` means the rider starts from the origin and can still choose when
+    to leave. Returns (leave time or None, source of the first departure, end time), or None when the
+    timetable covers the trip and has no such train."""
+    leave_utc: datetime | None = None
+    source: str | None = None
+    at = start_utc
+    for lg in legs:
+        if lg["mode"] != "train":
+            at += timedelta(minutes=_leg_minutes(lg))
+            continue
+        choosing = first and source is None
+        walk_min = (at - start_utc).total_seconds() / 60.0
+        live = _live_boarding(lg, walk_min, clk, arrivals_cache, notes) if choosing else None
+        board: datetime | None = None
+        if live is not None:
+            board, arr, backup = live
+            arrive = board + timedelta(minutes=float(lg["ride_minutes"]))
+            lg["live"], lg["delayed"] = bool(arr.get("live")), bool(arr.get("delayed"))
+            lg["departure_source"] = "live" if lg["live"] else "timetable"
+            if arr.get("run"):
+                lg["run"] = arr["run"]
+            if arr.get("destination"):
+                lg["train_destination"] = arr["destination"]
+            leg_source = "live" if lg["live"] else "scheduled"
+        elif clk.timetable:
+            rides = timetable.next_rides(
+                lg["line_code"], lg["from_map_id"], lg["to_map_id"],
+                at + timedelta(minutes=leave.DEFAULT_TRAIN_BUFFER_MIN if choosing else 0.0),
+                max_ride_minutes=float(lg["ride_minutes"]) * 1.6 + 8.0,
+            )
+            if not rides:
+                return None
+            board, arrive = rides[0].departure, rides[0].arrival
+            backup = rides[1].departure if len(rides) > 1 else None
+            lg["ride_minutes"] = round((arrive - board).total_seconds() / 60.0, 1)
+            lg["live"], lg["departure_source"] = False, "timetable"
+            if rides[0].headsign:
+                lg["train_destination"] = rides[0].headsign
+            leg_source = "timetable"
+
+        if board is None:
+            if clk.strict:
+                lg["wait_minutes"] = round(float(lg["wait_minutes"]) * 2.0, 1)
+            lg["departure_source"] = leg_source = "estimated"
+            at += timedelta(minutes=_leg_minutes(lg))
+        else:
+            if choosing:
+                leave_utc, lg["wait_minutes"] = _leave_for(board, start_utc, walk_min, leave.DEFAULT_TRAIN_BUFFER_MIN)
+            else:
+                lg["wait_minutes"] = round(max(0.0, (board - at).total_seconds() / 60.0), 1)
+            lg["board_at"], lg["arrive_at"] = _local_iso(board), _local_iso(arrive)
+            if backup is not None:
+                lg["next_train_at"] = _local_iso(backup)
+            at = arrive
+        source = source or leg_source
+    return leave_utc, source or "estimated", at
 
 
 # -- option finalization (timeline, accessibility, alerts, summary) ---------------------------
@@ -579,7 +688,12 @@ def _audit_accessibility(
     acc_stations: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     issues: list[str] = []
+    unverified: list[str] = []
     all_ok = True
+    if any(lg["system"] == "cta" for lg in transit_legs) and alert_ctx.elevators_unknown:
+        unverified.append(alert_ctx.elevators_unknown)
+    if any(lg["system"] == "metra" for lg in transit_legs):
+        unverified.append("Metra elevator outages are not checked.")
 
     def record(system: str, sid: str, role: str) -> None:
         nonlocal all_ok
@@ -602,6 +716,8 @@ def _audit_accessibility(
             if st_m.accessible is False:
                 all_ok = False
                 issues.append(f"{st_m.name} Metra ({role}) is not ADA accessible.")
+            elif st_m.accessible is None:
+                unverified.append(f"Metra does not say whether {st_m.name} is accessible.")
             acc_stations.append({"name": st_m.name, "id": sid, "system": "metra", "role": role, "accessible": st_m.accessible})
 
     for i, lg in enumerate(transit_legs):
@@ -610,7 +726,12 @@ def _audit_accessibility(
         fk, tk = ("from_map_id", "to_map_id") if lg["system"] == "cta" else ("from_stop_id", "to_stop_id")
         record(lg["system"], lg[fk], first_role)
         record(lg["system"], lg[tk], last_role)
-    return {"all_accessible": all_ok, "stations": acc_stations, "issues": issues}
+    return {
+        "all_accessible": False if not all_ok else (None if unverified else True),
+        "stations": acc_stations,
+        "issues": issues,
+        **({"unverified": unverified} if unverified else {}),
+    }
 
 
 def _collect_option_alerts(
@@ -652,19 +773,21 @@ def _collect_option_alerts(
     return opt_alerts
 
 
-def _format_summary(
-    legs: list[dict[str, Any]],
-    travel_min: float,
-    transfers: int,
-    timing_source: str,
-    leave_at: str | None,
-    leave_in: float | None,
-    arrive_at: str | None,
-) -> str:
+def _leave_text(leave_utc: datetime, now_utc: datetime) -> str:
+    local = leave_utc.astimezone(timeutil.CHICAGO)
+    minutes = round(max(0.0, (leave_utc - now_utc).total_seconds() / 60.0), 1)
+    if local.date() != now_utc.astimezone(timeutil.CHICAGO).date():
+        return f"Leave {local:%a %b} {local.day} {local:%H:%M}"
+    if minutes > 90:
+        return f"Leave {local:%H:%M}"
+    return f"Leave {'now' if minutes <= 1.0 else f'in {minutes:g}m'} ({local:%H:%M})"
+
+
+def _format_summary(opt: dict[str, Any], now_utc: datetime) -> str:
     bits: list[str] = []
-    if leave_at is not None and leave_in is not None:
-        bits.append(f"Leave {'now' if leave_in <= 1.0 else f'in {leave_in:g}m'} ({timeutil.clock(leave_at, '?')})")
-    for lg in legs:
+    if opt.get("leave_at"):
+        bits.append(_leave_text(_utc(opt["leave_at"]), now_utc))
+    for lg in opt["legs"]:
         mode = lg["mode"]
         if mode == "walk":
             bits.append(f"Walk {lg['minutes']:g}m")
@@ -676,19 +799,37 @@ def _format_summary(
         elif mode == "transfer":
             where = lg.get("station") or f"{lg.get('from_station')} → {lg.get('to_station')}"
             bits.append(f"transfer at {where}")
+    transfers = opt["transfers"]
     xfer_label = "direct" if transfers == 0 else f"{transfers} transfer" + ("s" if transfers > 1 else "")
-    return f"{travel_min:g} min ({xfer_label}, {timing_source}): " + " → ".join(bits) + f" (arrive ~{timeutil.clock(arrive_at, '?')})"
+    return (
+        f"{opt['total_minutes']:g} min ({xfer_label}, {opt['timing_source']}): "
+        + " → ".join(bits)
+        + f" (arrive ~{timeutil.clock(opt['arrive_at'], '?')})"
+    )
+
+
+def _set_times(opt: dict[str, Any], leave_utc: datetime | None, arrive_utc: datetime, clk: _Clock) -> None:
+    """Fill an option's clock fields. *_in and *_from_now count from now, not from the planned start."""
+
+    def since(a: datetime, b: datetime) -> float:
+        return round(max(0.0, (b - a).total_seconds() / 60.0), 1)
+
+    opt["total_minutes"] = since(leave_utc or clk.ref_utc, arrive_utc)
+    opt["total_from_now_minutes"] = since(clk.now_utc, arrive_utc)
+    if leave_utc is not None:
+        opt["leave_at"], opt["leave_in_minutes"] = _local_iso(leave_utc), since(clk.now_utc, leave_utc)
+    opt["arrive_at"] = _local_iso(arrive_utc)
+    opt["summary"] = _format_summary(opt, clk.now_utc)
 
 
 def _finalize_option(
     legs: list[dict[str, Any]],
-    ref_dt: datetime,
+    clk: _Clock,
     idx: stations.StationIndex,
     midx: Any | None,
     alert_ctx: _AlertContext,
     *,
-    leave_at: str | None = None,
-    leave_in: float | None = None,
+    leave_utc: datetime | None = None,
     timing_source: str = "estimated",
     metra_alerts_cache: dict[tuple[str, str], list[dict[str, Any]]] | None = None,
     include_alerts: bool = True,
@@ -697,57 +838,46 @@ def _finalize_option(
     for lg in legs:
         lg.pop("_dep_utc", None)
         lg.pop("_rush_only", None)
+    if leave_utc is None and clk.planned:
+        leave_utc = clk.ref_utc
 
     walk_total = sum(float(lg["minutes"]) if lg["mode"] == "walk" else float(lg.get("walk_minutes") or 0.0) for lg in legs if lg["mode"] in ("walk", "transfer"))
-    wait_total = sum(float(lg.get("wait_minutes") or 0.0) for lg in legs if lg["mode"] in ("train", "metra"))
-    ride_total = sum(float(lg["ride_minutes"]) for lg in legs if lg["mode"] in ("train", "metra"))
-    transfers = sum(1 for lg in legs if lg["mode"] == "transfer")
-    total_min = round(walk_total + wait_total + ride_total, 1)
-
-    ref_utc = ref_dt.astimezone(timezone.utc)
-    first_transit = next((lg for lg in legs if lg["mode"] in ("train", "metra")), None)
-    if leave_at is not None and leave_in is not None and first_transit and first_transit.get("board_at"):
-        leave_utc = datetime.fromisoformat(leave_at).astimezone(timezone.utc)
-        board_utc = datetime.fromisoformat(first_transit["board_at"]).astimezone(timezone.utc)
-        first_idx = legs.index(first_transit)
-        after_board_min = float(first_transit["ride_minutes"]) + sum(_leg_minutes(lg) for lg in legs[first_idx + 1 :])
-        arrive_utc = board_utc + timedelta(minutes=after_board_min)
-        arrive_at = timeutil.iso(arrive_utc.astimezone(timeutil.CHICAGO))
-        travel_min = round(max(0.0, (arrive_utc - leave_utc).total_seconds() / 60.0), 1)
-        total_from_now = round(max(0.0, (arrive_utc - ref_utc).total_seconds() / 60.0), 1)
-    else:
-        arrive_at = timeutil.iso((ref_utc + timedelta(minutes=total_min)).astimezone(timeutil.CHICAGO))
-        travel_min = total_from_now = total_min
-
     transit_legs = [lg for lg in legs if lg["mode"] in ("train", "metra")]
-    return {
-        "total_minutes": travel_min,
-        "total_from_now_minutes": total_from_now,
+
+    # Count from the last leg with a known arrival; later legs only have estimated durations.
+    arrive_utc, rest = leave_utc or clk.ref_utc, legs
+    for i, lg in enumerate(legs):
+        if lg["mode"] in ("train", "metra") and lg.get("arrive_at"):
+            arrive_utc, rest = _utc(lg["arrive_at"]), legs[i + 1 :]
+    arrive_utc += timedelta(minutes=sum(_leg_minutes(lg) for lg in rest))
+
+    opt: dict[str, Any] = {
+        "total_minutes": 0.0,
+        "total_from_now_minutes": 0.0,
         "walk_minutes": round(walk_total, 1),
-        "wait_minutes": round(wait_total, 1),
-        "ride_minutes": round(ride_total, 1),
-        "transfers": transfers,
+        "wait_minutes": round(sum(float(lg.get("wait_minutes") or 0.0) for lg in transit_legs), 1),
+        "ride_minutes": round(sum(float(lg["ride_minutes"]) for lg in transit_legs), 1),
+        "transfers": sum(1 for lg in legs if lg["mode"] == "transfer"),
         "timing_source": timing_source,
-        **({"leave_at": leave_at, "leave_in_minutes": leave_in} if leave_at is not None else {}),
-        "arrive_at": arrive_at,
-        "summary": _format_summary(legs, travel_min, transfers, timing_source, leave_at, leave_in, arrive_at),
         "legs": legs,
         "accessibility": _audit_accessibility(transit_legs, idx, midx, alert_ctx),
         "alerts": _collect_option_alerts(transit_legs, alert_ctx, metra_alerts_cache, include_alerts),
     }
+    _set_times(opt, leave_utc, arrive_utc, clk)
+    return opt
 
 
 # -- Metra & Metra + 'L' itinerary search -----------------------------------------------------
 
 
 def _candidate_metra_stops(
-    ep: _Endpoint, midx: Any, *, want_accessible: bool, max_walk_m: float
+    ep: _Endpoint, midx: Any, *, want_accessible: bool, max_walk_m: float, hard_limit: bool
 ) -> list[tuple[metra.Stop, float]]:
     if ep.metra_stop is not None:
         if want_accessible and ep.metra_stop.accessible is False:
             return []
         d = 0.0 if ep.source == "metra_station" else geo.distance_m(ep.lat, ep.lon, ep.metra_stop.lat, ep.metra_stop.lon)
-        return [(ep.metra_stop, d)]
+        return [] if hard_limit and d > max_walk_m else [(ep.metra_stop, d)]
     return midx.nearest(ep.lat, ep.lon, radius_m=max_walk_m, accessible_only=want_accessible, limit=3)
 
 
@@ -764,9 +894,10 @@ def _plan_metra_options(
     alert_ctx: _AlertContext,
     arrivals_cache: dict[tuple[str, str], dict[str, Any] | None],
     metra_alerts_cache: dict[tuple[str, str], list[dict[str, Any]]],
-    ref_dt: datetime,
+    clk: _Clock,
     speed: float,
     max_walk_m: float,
+    hard_limit: bool,
     want_accessible: bool,
     include_alerts: bool,
     notes: list[str],
@@ -774,27 +905,27 @@ def _plan_metra_options(
     midx = metra.index()
     dated: dict[tuple[str, str], Any] = {}
     undated: dict[str, Any] = {}
-    if config.metra_key():
+    if clk.live and config.metra_key():
         try:
             dated, undated, _ = metra.fetch_trip_updates()
         except ChicagoTransitError as exc:
             _append_unique(notes, f"Live Metra data unavailable, using Metra timetable: {exc}")
 
-    metra_radius = max(max_walk_m, _MAX_METRA_WALK_M)
-    orig_m = _candidate_metra_stops(orig, midx, want_accessible=want_accessible, max_walk_m=metra_radius)
-    dest_m = _candidate_metra_stops(dest, midx, want_accessible=want_accessible, max_walk_m=metra_radius)
-    ref_utc = ref_dt.astimezone(timezone.utc)
+    metra_radius = max_walk_m if hard_limit else max(max_walk_m, _MAX_METRA_WALK_M)
+    orig_m = _candidate_metra_stops(orig, midx, want_accessible=want_accessible, max_walk_m=metra_radius, hard_limit=hard_limit)
+    dest_m = _candidate_metra_stops(dest, midx, want_accessible=want_accessible, max_walk_m=metra_radius, hard_limit=hard_limit)
+    ref_utc = clk.ref_utc
     found: list[dict[str, Any]] = []
 
     def pick_better(current: dict[str, Any] | None, candidate: dict[str, Any]) -> dict[str, Any]:
         return candidate if (current is None or candidate["total_from_now_minutes"] < current["total_from_now_minutes"]) else current
 
     def build_metra_opt(
-        legs: list[dict[str, Any]], *, leave_at: str | None, leave_in: float | None, timing_source: str
+        legs: list[dict[str, Any]], *, leave_utc: datetime | None, timing_source: str
     ) -> dict[str, Any]:
         return _finalize_option(
-            legs, ref_dt, idx, midx, alert_ctx,
-            leave_at=leave_at, leave_in=leave_in, timing_source=timing_source,
+            legs, clk, idx, midx, alert_ctx,
+            leave_utc=leave_utc, timing_source=timing_source,
             metra_alerts_cache=metra_alerts_cache, include_alerts=include_alerts,
         )
 
@@ -817,14 +948,14 @@ def _plan_metra_options(
             m_leg = metra.next_trip(midx, os_m, ds_m, earliest, dated, undated)
             if m_leg is None:
                 continue
-            leave_at, leave_in, m_leg["wait_minutes"] = _metra_leave_timing(m_leg["_dep_utc"], ref_utc, ow_min)
+            leave_utc, m_leg["wait_minutes"] = _leave_for(m_leg["_dep_utc"], ref_utc, ow_min, _METRA_TRANSFER_BUFFER_MIN)
             dw_min = _walk_minutes(dw_m, speed)
             legs = [
                 *([_walk_leg("to", os_m.name, os_m.stop_id, ow_m, ow_min, id_key="to_stop_id")] if ow_min > 0 else []),
                 m_leg,
                 *([_walk_leg("from", ds_m.name, ds_m.stop_id, dw_m, dw_min, id_key="from_stop_id")] if dw_min > 0 else []),
             ]
-            best_direct = pick_better(best_direct, build_metra_opt(legs, leave_at=leave_at, leave_in=leave_in, timing_source="live" if m_leg["live"] else "timetable"))
+            best_direct = pick_better(best_direct, build_metra_opt(legs, leave_utc=leave_utc, timing_source="live" if m_leg["live"] else "timetable"))
     if best_direct is not None:
         return [best_direct]
 
@@ -842,7 +973,10 @@ def _plan_metra_options(
                 if raw_l is None:
                     continue
                 l_legs, _, _ = _collapse_l_path(raw_l, idx)
-                leave_at, leave_in, m_leg["wait_minutes"] = _metra_leave_timing(m_leg["_dep_utc"], ref_utc, ow_min)
+                l_start = _utc(m_leg["arrive_at"]) + timedelta(minutes=xfer_walk)
+                if _time_l_legs(l_legs, l_start, clk, arrivals_cache, notes, first=False) is None:
+                    continue
+                leave_utc, m_leg["wait_minutes"] = _leave_for(m_leg["_dep_utc"], ref_utc, ow_min, _METRA_TRANSFER_BUFFER_MIN)
                 legs = [
                     *([_walk_leg("to", os_m.name, os_m.stop_id, ow_m, ow_min, id_key="to_stop_id")] if ow_min > 0 else []),
                     m_leg,
@@ -853,7 +987,7 @@ def _plan_metra_options(
                     },
                     *l_legs,
                 ]
-                best_in = pick_better(best_in, build_metra_opt(legs, leave_at=leave_at, leave_in=leave_in, timing_source="live" if m_leg["live"] else "timetable"))
+                best_in = pick_better(best_in, build_metra_opt(legs, leave_utc=leave_utc, timing_source="live" if m_leg["live"] else "timetable"))
         if best_in is not None:
             found.append(best_in)
 
@@ -867,9 +1001,11 @@ def _plan_metra_options(
                 if raw_l is None:
                     continue
                 l_legs, _, _ = _collapse_l_path(raw_l, idx)
-                l_leave_at, l_leave_in, l_src = _enrich_first_l_leg(l_legs, ref_dt, arrivals_cache, notes)
-                l_elapsed = sum(_leg_minutes(lg) for lg in l_legs)
-                arrive_term_utc = ref_utc + timedelta(minutes=(l_leave_in or 0.0) + l_elapsed + xfer_walk + _METRA_TRANSFER_BUFFER_MIN)
+                timed = _time_l_legs(l_legs, ref_utc, clk, arrivals_cache, notes, first=True)
+                if timed is None:
+                    continue
+                l_leave_utc, l_src, l_end_utc = timed
+                arrive_term_utc = l_end_utc + timedelta(minutes=xfer_walk + _METRA_TRANSFER_BUFFER_MIN)
                 m_leg = metra.next_trip(midx, term_stop, ds_m, arrive_term_utc, dated, undated)
                 if m_leg is None:
                     continue
@@ -885,11 +1021,166 @@ def _plan_metra_options(
                     *([_walk_leg("from", ds_m.name, ds_m.stop_id, dw_m, dw_min, id_key="from_stop_id")] if dw_min > 0 else []),
                 ]
                 src = "live" if (l_src == "live" and m_leg["live"]) else ("timetable" if not m_leg["live"] else l_src)
-                best_out = pick_better(best_out, build_metra_opt(legs, leave_at=l_leave_at, leave_in=l_leave_in, timing_source=src))
+                best_out = pick_better(best_out, build_metra_opt(legs, leave_utc=l_leave_utc, timing_source=src))
         if best_out is not None:
             found.append(best_out)
 
     return found
+
+
+# -- searching at one departure time, and backwards from a deadline ------------------------------
+
+
+@dataclass
+class _Search:
+    """Everything about a trip that does not depend on its departure time."""
+
+    orig: _Endpoint
+    dest: _Endpoint
+    idx: stations.StationIndex
+    orig_l: list[tuple[stations.Station, float]]
+    dest_l: dict[str, tuple[stations.Station, float]]
+    blocked: set[str]
+    alert_ctx: _AlertContext
+    now_utc: datetime
+    speed: float
+    max_walk_m: float
+    hard_limit: bool
+    want_accessible: bool
+    include_alerts: bool
+    use_metra: bool
+    prefer: str
+    max_options: int
+    notes: list[str]
+
+    def __post_init__(self) -> None:
+        self.arrivals_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+        self.metra_alerts_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.no_service = False  # a route exists but the timetable has no train for it at that hour
+
+    def clock(self, ref_utc: datetime, *, planned: bool, strict: bool = False) -> _Clock:
+        return _Clock(
+            self.now_utc, ref_utc, live=ref_utc - self.now_utc <= _LIVE_HORIZON,
+            timetable=timetable.covers(ref_utc), planned=planned, strict=strict,
+        )
+
+    def options_at(self, clk: _Clock) -> list[dict[str, Any]]:
+        """Every option found for a rider who can leave from clk.ref_utc on, unranked."""
+        adj = rail_graph.build_edges(self.idx, include_purple_express=rail_graph.is_purple_express_hours(clk.ref_local))
+        if clk.timetable:
+            running = timetable.running_lines(clk.ref_utc, window_minutes=240)
+            adj = {mid: [e for e in edges if e.line_code in running] for mid, edges in adj.items()}
+            self.no_service |= len(running) < len(lines.LINES)
+        walk_xfers = rail_graph.walk_transfers_map()
+        options: list[dict[str, Any]] = []
+        pen_routes: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+        pen_lines: set[tuple[str, ...]] = set()
+        pen_xfers: set[str] = set()
+        wanted = max(self.max_options, 4)  # rank over more routes than asked for: live times reorder them
+        caps = range(_MAX_L_TRANSFERS + 1) if self.prefer == "fewest-transfers" else (_MAX_L_TRANSFERS,)
+        for cap in caps:
+            for _ in range(8):
+                if len(options) >= wanted:
+                    break
+                raw = _dijkstra_l(
+                    self.orig_l, self.dest_l, adj, walk_xfers, self.blocked, self.speed,
+                    penalized_routes=pen_routes, penalized_lines=pen_lines, penalized_transfers=pen_xfers,
+                    max_transfers=cap, walk_weight=4.0 if self.prefer == "least-walking" else 1.0,
+                )
+                if raw is None:
+                    break
+                legs, line_seq, xfer_ids = _collapse_l_path(raw, self.idx)
+                route_key = (line_seq, tuple(xfer_ids))
+                if not legs or route_key in pen_routes:
+                    break
+                pen_routes.add(route_key)
+                pen_lines.add(line_seq)
+                pen_xfers.update(xfer_ids)
+                rush_only = any(lg.get("_rush_only") for lg in legs)
+                timed = _time_l_legs(legs, clk.ref_utc, clk, self.arrivals_cache, self.notes, first=True)
+                if timed is None:
+                    self.no_service = True
+                    continue
+                if rush_only:
+                    _append_unique(self.notes, "Includes Purple Line Express (weekday rush hours only; off-peak transfer to Red/Brown at Howard).")
+                leave_utc, source, _ = timed
+                options.append(_finalize_option(
+                    legs, clk, self.idx, None, self.alert_ctx, leave_utc=leave_utc,
+                    timing_source=source if source != "estimated" else ("gtfs" if gtfs.rail_times() else "estimated"),
+                    include_alerts=self.include_alerts,
+                ))
+        if self.use_metra:
+            options.extend(_plan_metra_options(
+                self.orig, self.dest, self.orig_l, self.dest_l, idx=self.idx, adj=adj, walk_xfers=walk_xfers,
+                blocked=self.blocked, alert_ctx=self.alert_ctx, arrivals_cache=self.arrivals_cache,
+                metra_alerts_cache=self.metra_alerts_cache, clk=clk, speed=self.speed, max_walk_m=self.max_walk_m,
+                hard_limit=self.hard_limit, want_accessible=self.want_accessible,
+                include_alerts=self.include_alerts, notes=self.notes,
+            ))
+        return options
+
+    def rank(self, options: list[dict[str, Any]], *, by_deadline: bool) -> list[dict[str, Any]]:
+        """Best first. The clock part is the arrival, or with a deadline how late the rider can leave."""
+
+        def clock(o: dict[str, Any]) -> float:
+            return -o["leave_in_minutes"] if by_deadline else o["total_from_now_minutes"]
+
+        def key(o: dict[str, Any]) -> tuple[float, ...]:
+            if self.prefer == "fewest-transfers":
+                return (o["transfers"], clock(o), o["total_minutes"])
+            if self.prefer == "least-walking":
+                return (round(o["walk_minutes"]), clock(o), o["total_minutes"])
+            return (clock(o) + o["transfers"] * _TRANSFER_PENALTY_MIN, o["total_minutes"])
+
+        ranked = sorted(options, key=key)
+        if not by_deadline and ranked:
+            best = min(o["total_from_now_minutes"] for o in ranked)
+            ranked = ranked[:1] + [o for o in ranked[1:] if o["total_from_now_minutes"] <= max(best + 12.0, best * 1.4)]
+        return ranked[: self.max_options]
+
+    def arriving_by(self, deadline_utc: datetime) -> list[dict[str, Any]]:
+        """Per route, the option that leaves latest and still arrives in time; [] when none can."""
+
+        def in_time(at: datetime) -> tuple[_Clock, list[dict[str, Any]], list[dict[str, Any]]]:
+            clk = self.clock(at, planned=True, strict=True)
+            found = self.options_at(clk)
+            return clk, found, [o for o in found if _utc(o["arrive_at"]) <= deadline_utc]
+
+        # Step back by how late the best option arrives until one makes it.
+        at = max(self.now_utc, deadline_utc - timedelta(minutes=45))
+        for _ in range(12):
+            clk, found, ok = in_time(at)
+            if ok or at <= self.now_utc:
+                break
+            late = min((_utc(o["arrive_at"]) for o in found), default=deadline_utc + timedelta(minutes=30)) - deadline_utc
+            at = max(self.now_utc, at - max(late, timedelta(minutes=5)))
+
+        # Then step forward past each departure, keeping the last one that works on every route.
+        best: dict[tuple[str, ...], dict[str, Any]] = {}
+        for _ in range(40):
+            next_start: datetime | None = None
+            for opt in ok:
+                if all(lg.get("departure_source") == "estimated" for lg in opt["legs"] if lg["mode"] in ("train", "metra")):
+                    # No timetable to step through: slide the whole estimate up against the deadline.
+                    slack = deadline_utc - _utc(opt["arrive_at"])
+                    _set_times(opt, _utc(opt["leave_at"]) + slack, deadline_utc, clk)
+                else:
+                    leave_utc = _utc(opt["leave_at"])
+                    next_start = min(next_start or leave_utc, leave_utc)
+                key = tuple(
+                    f"{lg.get('line')}:{lg.get('from_map_id') or lg.get('from_stop_id')}:{lg.get('to_map_id') or lg.get('to_stop_id')}"
+                    for lg in opt["legs"] if lg["mode"] in ("train", "metra")
+                )
+                if key not in best or opt["leave_at"] > best[key]["leave_at"]:
+                    best[key] = opt
+            if next_start is None or next_start >= deadline_utc:
+                break
+            clk, _, ok = in_time(next_start + timedelta(minutes=1))
+            if not ok:
+                break
+        for opt in best.values():
+            opt["spare_minutes"] = round((deadline_utc - _utc(opt["arrive_at"])).total_seconds() / 60.0, 1)
+        return list(best.values())
 
 
 # -- public entrypoint ------------------------------------------------------------------------
@@ -897,40 +1188,86 @@ def _plan_metra_options(
 
 def plan_trip(
     origin: str,
-    destination: str,
+    destination: str | None = None,
     *,
+    depart_at: str | None = None,
+    arrive_by: str | None = None,
+    prefer: str | None = None,
+    reverse: bool = False,
     accessible: bool | None = None,
-    include_metra: bool = True,
+    include_metra: bool | None = None,
     max_options: int = 3,
     walk_speed_mps: float = leave.DEFAULT_WALK_SPEED_MPS,
-    max_walk_minutes: float = 20.0,
+    max_walk_minutes: float | None = None,
     include_alerts: bool = True,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Plan door-to-door rail trips between two Chicago/Chicagoland places using CTA 'L' and Metra."""
+    """Plan door-to-door rail trips between two Chicago/Chicagoland places using CTA 'L' and Metra.
+
+    With no destination, origin names a saved trip. Arguments given here override its settings.
+    """
+    saved: config.SavedTrip | None = None
+    if destination is None:
+        known = config.saved_trips()
+        saved = known.get(origin.strip().lower())
+        if saved is None:
+            hint = f"Saved trips: {', '.join(sorted(known))}." if known else f"No trips are saved in {config.config_path()}."
+            raise NotFound(f"Give a destination, or the name of a saved trip. {hint}")
+        origin, destination = saved.origin, saved.destination
+        prefer = prefer or saved.prefer
+        accessible = accessible if accessible is not None else saved.accessible
+        include_metra = include_metra if include_metra is not None else saved.metra
+        max_walk_minutes = max_walk_minutes if max_walk_minutes is not None else saved.max_walk_minutes
+        if not depart_at and not arrive_by and not reverse:  # a saved time is for the outbound trip
+            depart_at, arrive_by = saved.depart_at, saved.arrive_by
+    if reverse:
+        origin, destination = destination, origin
+    include_metra = include_metra is not False
+    prefer = prefer or PREFERENCES[0]
+    if prefer not in PREFERENCES:
+        raise ValueError(f"Unknown preference {prefer!r}. Use one of: {', '.join(PREFERENCES)}.")
+    if depart_at and arrive_by:
+        raise ValueError("Give depart_at or arrive_by, not both.")
+
     max_options = max(1, min(int(max_options), 5))
     speed = leave.validate_number(walk_speed_mps, "walk_speed_mps", min_value=leave.MIN_WALK_SPEED_MPS, max_value=leave.MAX_WALK_SPEED_MPS)
-    max_walk_min = leave.validate_number(max_walk_minutes, "max_walk_minutes", min_value=2.0, max_value=60.0)
+    hard_limit = max_walk_minutes is not None
+    max_walk_min = leave.validate_number(
+        max_walk_minutes if max_walk_minutes is not None else _DEFAULT_MAX_WALK_MIN, "max_walk_minutes", min_value=2.0, max_value=60.0
+    )
     max_walk_m = (max_walk_min * 60.0 * speed) / leave.WALK_DETOUR_FACTOR
 
     notes: list[str] = []
-    ref_dt = timeutil.resolve_now(now)
+    now_dt = timeutil.resolve_now(now)
+    start_dt = timeutil.parse_future(depart_at, now_dt) if depart_at else now_dt
+    deadline = timeutil.parse_future(arrive_by, now_dt) if arrive_by else None
+    if start_dt < now_dt - timedelta(minutes=1) or (deadline is not None and deadline <= now_dt):
+        raise ValueError(f"{'arrive_by' if deadline else 'depart_at'} {arrive_by or depart_at!r} is in the past.")
+    start_dt = max(start_dt, now_dt)
+    trip_dt = deadline or start_dt
+
     orig = _resolve_endpoint(origin, include_metra=include_metra, notes=notes)
     dest = _resolve_endpoint(destination, include_metra=include_metra, notes=notes)
     want_accessible = accessible if accessible is not None else bool((orig.saved and orig.saved.accessible) or (dest.saved and dest.saved.accessible))
 
     idx = stations.index()
-    alert_ctx = _load_cta_alerts(idx, include_alerts, notes)
+    alert_ctx = _load_cta_alerts(idx, include_alerts, notes, now_dt=now_dt, trip_dt=trip_dt)
     blocked = set(alert_ctx.closed_l_ids)
+    if timetable.covers(trip_dt) and (served := timetable.served_stations(trip_dt)):
+        blocked.update(set(idx.by_map_id) - served)  # closures also show when alerts are off or down
     if want_accessible:
         blocked.update(mid for mid, st in idx.by_map_id.items() if not st.ada or mid in alert_ctx.elevator_outages)
 
     direct_dist_m = geo.distance_m(orig.lat, orig.lon, dest.lat, dest.lon)
     direct_walk_min = _walk_minutes(direct_dist_m, speed)
     base_response = {
-        "as_of": timeutil.iso(ref_dt),
+        "as_of": timeutil.iso(now_dt),
+        **({"trip": saved.name} if saved else {}),
         "origin": orig.summary(),
         "destination": dest.summary(),
+        **({"depart_at": timeutil.iso(start_dt)} if depart_at else {}),
+        **({"arrive_by": timeutil.iso(deadline)} if deadline else {}),
+        "prefer": prefer,
         "accessible_only": want_accessible,
         "direct_distance_m": round(direct_dist_m),
         "direct_walk_minutes": direct_walk_min,
@@ -947,77 +1284,45 @@ def plan_trip(
     elif direct_walk_min <= 12.0:
         notes.append(f"Origin and destination are only {round(direct_dist_m)} m apart (~{direct_walk_min:g} min walk).")
 
-    adj = rail_graph.build_edges(idx, include_purple_express=rail_graph.is_purple_express_hours(ref_dt))
-    walk_xfers = rail_graph.walk_transfers_map()
-    orig_l = _candidate_l_stations(orig, idx, max_walk_m, blocked, want_accessible=want_accessible, role="origin", notes=notes)
-    dest_l = {s.map_id: (s, d) for s, d in _candidate_l_stations(dest, idx, max_walk_m, blocked, want_accessible=want_accessible, role="destination", notes=notes)}
+    orig_l = _candidate_l_stations(orig, idx, max_walk_m, blocked, hard_limit=hard_limit, want_accessible=want_accessible, role="origin", notes=notes)
+    dest_l = {s.map_id: (s, d) for s, d in _candidate_l_stations(dest, idx, max_walk_m, blocked, hard_limit=hard_limit, want_accessible=want_accessible, role="destination", notes=notes)}
 
-    options: list[dict[str, Any]] = []
-    arrivals_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
-    metra_alerts_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
-
-    # 1. CTA 'L' options (up to max_options distinct routes).
-    pen_routes: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
-    pen_lines: set[tuple[str, ...]] = set()
-    pen_xfers: set[str] = set()
-    best_l_min: float | None = None
-    for _ in range(max_options):
-        raw = _dijkstra_l(
-            orig_l, dest_l, adj, walk_xfers, blocked, speed,
-            penalized_routes=pen_routes, penalized_lines=pen_lines, penalized_transfers=pen_xfers,
-        )
-        if raw is None:
-            break
-        legs, line_seq, xfer_ids = _collapse_l_path(raw, idx)
-        route_key = (line_seq, tuple(xfer_ids))
-        if not legs or route_key in pen_routes:
-            break
-        pen_routes.add(route_key)
-        pen_lines.add(line_seq)
-        pen_xfers.update(xfer_ids)
-
-        if any(lg.get("_rush_only") for lg in legs):
-            _append_unique(notes, "Includes Purple Line Express (weekday rush hours only; off-peak transfer to Red/Brown at Howard).")
-        leave_at, leave_in, dep_src = _enrich_first_l_leg(legs, ref_dt, arrivals_cache, notes)
-        opt = _finalize_option(
-            legs, ref_dt, idx, None, alert_ctx,
-            leave_at=leave_at, leave_in=leave_in,
-            timing_source=dep_src if dep_src != "estimated" else ("gtfs" if gtfs.rail_times() else "estimated"),
-            include_alerts=include_alerts,
-        )
-        if best_l_min is None:
-            best_l_min = opt["total_minutes"]
-        elif opt["total_minutes"] > best_l_min + 12.0 and opt["total_minutes"] > best_l_min * 1.4:
-            continue
-        options.append(opt)
-
-    # 2. Metra options (direct Metra and Metra + 'L' rail combos).
     need_metra = include_metra and (orig.metra_stop is not None or dest.metra_stop is not None or not orig_l or not dest_l)
     if need_metra and not metra.available():
         try:
             _append_unique(notes, metra.ensure_static())
         except ChicagoTransitError as exc:
             notes.append(f"Metra schedule unavailable: {exc}")
-    if include_metra and metra.available():
-        options.extend(_plan_metra_options(
-            orig, dest, orig_l, dest_l, idx=idx, adj=adj, walk_xfers=walk_xfers, blocked=blocked,
-            alert_ctx=alert_ctx, arrivals_cache=arrivals_cache, metra_alerts_cache=metra_alerts_cache,
-            ref_dt=ref_dt, speed=speed, max_walk_m=max_walk_m, want_accessible=want_accessible,
-            include_alerts=include_alerts, notes=notes,
-        ))
 
-    options.sort(key=lambda o: (o["total_minutes"] + o["transfers"] * 1.5, o["total_from_now_minutes"]))
-    options = options[:max_options]
+    search = _Search(
+        orig, dest, idx, orig_l, dest_l, blocked, alert_ctx, now_dt.astimezone(timezone.utc), speed, max_walk_m, hard_limit,
+        want_accessible, include_alerts, include_metra and metra.available(), prefer, max_options, notes,
+    )
+    start_utc = start_dt.astimezone(timezone.utc)
+    if deadline is not None:
+        options = search.rank(search.arriving_by(deadline.astimezone(timezone.utc)), by_deadline=True)
+        if not options:
+            options = search.rank(search.options_at(search.clock(start_utc, planned=False)), by_deadline=False)
+            if options:
+                first = min(options, key=lambda o: o["arrive_at"])
+                notes.append(f"No trip arrives by {deadline:%H:%M}. These leave as soon as possible; the first arrives at {timeutil.clock(first['arrive_at'])}.")
+    else:
+        options = search.rank(search.options_at(search.clock(start_utc, planned=bool(depart_at))), by_deadline=False)
 
-    has_cta = any(lg["mode"] == "train" and lg["system"] == "cta" for o in options for lg in o["legs"])
+    sources = {lg.get("departure_source") for o in options for lg in o["legs"] if lg["mode"] == "train"}
     has_metra = any(lg["mode"] == "metra" for o in options for lg in o["legs"])
-    if not config.train_key() and has_cta:
-        notes.append(f"CTA 'L' wait/leave times are estimated; set {config.TRAIN_KEY_ENV} for live next-train timing.")
+    if "estimated" in sources:
+        if timetable.available() and not timetable.covers(trip_dt):
+            notes.append("The synced CTA timetable does not cover this date, so 'L' waits are estimates (run `chicago-transit sync --gtfs`).")
+        elif not timetable.available():
+            notes.append("CTA 'L' waits are estimates from typical headways (run `chicago-transit sync --gtfs` once for the real timetable).")
+    if sources and not config.train_key() and trip_dt - now_dt <= _LIVE_HORIZON:
+        notes.append(f"CTA 'L' times are not live; set {config.TRAIN_KEY_ENV} for next-train predictions.")
     if not config.metra_key() and has_metra:
         notes.append(f"Metra times are from Metra's timetable; set {config.METRA_KEY_ENV} for live delays and cancellations.")
-    if not gtfs.rail_times() and has_cta:
-        notes.append("CTA 'L' ride durations use a calibrated model (run `chicago-transit sync --gtfs` for CTA GTFS schedule run times).")
-    if not options:
+    if not options and search.no_service and orig_l and dest_l:
+        notes.append(f"The timetable has no 'L' train for this trip around {trip_dt:%H:%M}; try another time.")
+    elif not options:
         notes.append(
             "No accessible rail itinerary found within walking range (try increasing max_walk_minutes or setting accessible=false)."
             if want_accessible

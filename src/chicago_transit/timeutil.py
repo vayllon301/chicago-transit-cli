@@ -112,3 +112,47 @@ def parse_date(value: str) -> date:
         return date.fromisoformat(value.strip())
     except ValueError as exc:
         raise ValueError(f"Cannot read date {value!r}: use YYYY-MM-DD") from exc
+
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_FUTURE_REL = re.compile(r"\+(\d{1,4})\s*(m|min|h)", re.IGNORECASE)
+_CLOCK = re.compile(r"(?:([a-z]+)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", re.IGNORECASE)
+_FUTURE_HELP = "use 09:00, 9am, 'tomorrow 09:00', 'fri 17:30', +30m or 2026-12-17T09:00 (Chicago time)"
+
+
+def parse_future(value: str, reference: datetime | None = None) -> datetime:
+    """Parse the time of a trip still to come. A bare clock time means its next occurrence."""
+    ref = resolve_now(reference)
+    text = value.strip().lower()
+    if text == "now":
+        return ref
+    if match := _FUTURE_REL.fullmatch(text):
+        amount = int(match.group(1)) * (60 if match.group(2).lower() == "h" else 1)
+        return (ref.astimezone(timezone.utc) + timedelta(minutes=amount)).astimezone(CHICAGO)
+    match = _CLOCK.fullmatch(text)
+    if match is None:
+        try:
+            return resolve_now(datetime.fromisoformat(value.strip()))
+        except ValueError as exc:
+            raise ValueError(f"Cannot read time {value!r}: {_FUTURE_HELP}") from exc
+
+    day_word, hour, minute, half = match.group(1), int(match.group(2)), int(match.group(3) or 0), match.group(4)
+    if half:
+        hour = hour % 12 + (12 if half == "pm" else 0) if 1 <= hour <= 12 else 99
+    elif match.group(3) is None:
+        hour = 99  # a bare "9" could be morning or evening
+    if hour > 23 or minute > 59:
+        raise ValueError(f"Cannot read time {value!r}: {_FUTURE_HELP}")
+
+    def at(days: int) -> datetime:
+        return datetime(ref.year, ref.month, ref.day, hour, minute, tzinfo=CHICAGO) + timedelta(days=days)
+
+    if day_word is None:
+        return at(0) if at(0) > ref else at(1)
+    if day_word in ("today", "tomorrow"):
+        return at(int(day_word == "tomorrow"))
+    days = [i for i, name in enumerate(_WEEKDAYS) if len(day_word) >= 3 and name.startswith(day_word)]
+    if not days:
+        raise ValueError(f"Cannot read time {value!r}: {_FUTURE_HELP}")
+    ahead = (days[0] - ref.weekday()) % 7
+    return at(ahead) if at(ahead) > ref else at(ahead + 7)

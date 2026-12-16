@@ -186,19 +186,93 @@ def _parse_place(alias: str, raw: Any) -> SavedPlace:
     )
 
 
-def _load_file_places() -> dict[str, SavedPlace]:
+@dataclass(frozen=True)
+class SavedTrip:
+    """A named journey from [trips.<name>]. None means "not set": plan_trip's defaults apply."""
+
+    name: str
+    origin: str
+    destination: str
+    prefer: str | None = None
+    arrive_by: str | None = None
+    depart_at: str | None = None
+    accessible: bool | None = None
+    metra: bool | None = None
+    max_walk_minutes: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"from": self.origin, "to": self.destination}
+        for key in ("prefer", "arrive_by", "depart_at", "accessible", "metra", "max_walk_minutes"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        return out
+
+
+_TRIP_FIELDS = frozenset({"from", "to", "prefer", "arrive_by", "depart_at", "accessible", "metra", "max_walk_minutes"})
+
+
+def _parse_trip(alias: str, raw: Any) -> SavedTrip:
+    key = alias.strip().lower()
+    if not key or not isinstance(raw, dict):
+        raise ConfigError(f"Trip {alias!r} must be a table with from and to.")
+    if unknown := sorted(set(raw) - _TRIP_FIELDS):
+        raise ConfigError(f"Trip {key!r}: unknown setting {unknown[0]!r}. Use: {', '.join(sorted(_TRIP_FIELDS))}.")
+    text: dict[str, str | None] = {}
+    for field in ("from", "to", "prefer", "arrive_by", "depart_at"):
+        value = raw.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ConfigError(f"Trip {key!r}: {field} must be a string (quote times, as in \"09:00\").")
+        text[field] = (value or "").strip() or None
+    if not text["from"] or not text["to"]:
+        raise ConfigError(f"Trip {key!r} needs both from and to.")
+    if text["arrive_by"] and text["depart_at"]:
+        raise ConfigError(f"Trip {key!r}: set arrive_by or depart_at, not both.")
+    for field in ("accessible", "metra"):
+        if raw.get(field) is not None and not isinstance(raw[field], bool):
+            raise ConfigError(f"Trip {key!r}: {field} must be a boolean.")
+    walk = raw.get("max_walk_minutes")
+    if walk is not None and (isinstance(walk, bool) or not isinstance(walk, (int, float))):
+        raise ConfigError(f"Trip {key!r}: max_walk_minutes must be a number.")
+    return SavedTrip(
+        key, text["from"], text["to"], prefer=text["prefer"], arrive_by=text["arrive_by"], depart_at=text["depart_at"],
+        accessible=raw.get("accessible"), metra=raw.get("metra"), max_walk_minutes=walk,
+    )
+
+
+def parse_config(text: str, source: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"Could not read {source}: {exc}") from None
+
+
+def _read_config_file() -> dict[str, Any]:
     path = config_path()
     if not path.exists():
         return {}
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Could not read {path}: {exc}") from None
-    raw_places = data.get("places")
+    return parse_config(text, str(path))
+
+
+def saved_trips() -> dict[str, SavedTrip]:
+    """Named journeys from [trips.<name>] in config.toml."""
+    raw = _read_config_file().get("trips")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"In {config_path()}, [trips] must be a table of named trips.")
+    return {t.name: t for alias, entry in raw.items() for t in [_parse_trip(str(alias), entry)]}
+
+
+def _load_file_places() -> dict[str, SavedPlace]:
+    raw_places = _read_config_file().get("places")
     if raw_places is None:
         return {}
     if not isinstance(raw_places, dict):
-        raise ConfigError(f"In {path}, [places] must be a table of named places.")
+        raise ConfigError(f"In {config_path()}, [places] must be a table of named places.")
     return {p.name: p for alias, entry in raw_places.items() for p in [_parse_place(str(alias), entry)]}
 
 

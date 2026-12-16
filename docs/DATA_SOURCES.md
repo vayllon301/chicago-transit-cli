@@ -8,7 +8,7 @@ the live endpoint unless marked otherwise.
 | CTA Train Tracker | `https://lapi.transitchicago.com/api/1.0/{ttarrivals,ttpositions,ttfollow}.aspx` | `CTA_TRAIN_API_KEY` | 15 s |
 | CTA Bus Tracker v3 | `https://www.ctabustracker.com/bustime/api/v3/{getpredictions,getvehicles,getroutes,getdirections,getstops}` | `CTA_BUS_API_KEY` | 15 s live, 6 h static |
 | CTA Customer Alerts | `https://www.transitchicago.com/api/1.0/{alerts,routes}.aspx` | none | 60 s |
-| CTA static GTFS | `https://www.transitchicago.com/downloads/sch_data/google_transit.zip` (~51 MB) | none | on `sync --gtfs` (`stops.txt` + derived `rail_times.json`) |
+| CTA static GTFS | `https://www.transitchicago.com/downloads/sch_data/google_transit.zip` (~51 MB) | none | on `sync --gtfs` (`stops.txt` + derived `rail_times.json` and `rail_timetable.sqlite`) |
 | 'L' stop list | Data Portal `8pix-ypme` | none | bundled snapshot; `sync` refreshes |
 | 'L' daily entries | Data Portal `5neh-572f` | none | 1 h |
 | 'L' monthly averages | Data Portal `t2rn-p8d7` | none | 1 h |
@@ -21,6 +21,20 @@ the live endpoint unless marked otherwise.
 No endpoint above redirects (checked 2026-11-30, keyed endpoints without a key). chicago-transit refuses
 redirects on requests that carry a key, since the key would travel with them, and stops reading at
 32 MB per JSON response, 256 MB for the GTFS zip and 64 MB for its `stops.txt`.
+
+## CTA static GTFS
+
+Synced and queried live 2026-12-16 (feed dated 2026-11-10).
+
+- 9,894 'L' trips and 269,354 'L' stop times out of a 195 MB `stop_times.txt`; chicago-transit streams
+  the file and keeps only those, about 17 MB of SQLite.
+- Its calendar ran 2026-10-29 to 2026-12-31, with holidays in `calendar_dates.txt` (no weekday service on
+  12-25). Past the last date chicago-transit goes back to estimates and asks for a new sync.
+- Times run past 24:00 for trips after midnight. Rail stop ids (3xxxx) match Train Tracker's.
+- Brown, Orange, Pink and Purple Express trains are one trip out and back through the Loop, so a station
+  can appear twice in a trip, and a train can reach a station the long way round.
+- `stop_headsign` gives the destination shown on the train at each stop and switches from "Loop" to
+  the terminal partway round. Trips skip State/Lake while it is closed.
 
 ## CTA Train Tracker
 

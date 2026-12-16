@@ -7,7 +7,6 @@ import zipfile
 from datetime import datetime
 
 import httpx
-import pytest
 from mcp import Client
 
 from chicago_transit import cli, gtfs, rail_graph, stations, timeutil, trip

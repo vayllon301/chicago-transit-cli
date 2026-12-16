@@ -1,6 +1,6 @@
 [project]
 name = "chicago-transit-cli"
-version = "0.2.1"
+version = "0.3.0"
 description = "CLI and MCP server that gives AI agents live and historical Chicago transit data: CTA 'L' trains, the Loop, buses, Metra, door-to-door rail routing, alerts, Divvy and ridership."
 readme = "README.md"
 license = "MIT"
@@ -34,7 +34,7 @@ chicago-transit = "chicago_transit.cli:main"
 chicago-transit-cli = "chicago_transit.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.14"]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
@@ -42,6 +42,10 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "chicago_transit"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B"]
+ignore = ["B905"]  # zip of a list with its own tail is meant to be uneven
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
