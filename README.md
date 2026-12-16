@@ -9,7 +9,7 @@ the official feeds.
 Try it now. This needs [uv](https://docs.astral.sh/uv/) and no API key:
 
 ```console
-$ uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli trip "Wrigley Field, Chicago" "O'Hare"
+$ uvx chicago-transit-cli trip "Wrigley Field, Chicago" "O'Hare"
 Option 1: 74.8 min (1 transfer, estimated)
 Leg        Route                Time                    Details
 ---------  -------------------  ----------------------  --------------------------------------
@@ -24,7 +24,7 @@ Blue Line  Washington → O'Hare  4m wait + 45.8m ride    17 stops
 Add it to Claude Code (other clients [below](#mcp-server)):
 
 ```bash
-claude mcp add chicago-transit -- uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli mcp
+claude mcp add chicago-transit -- uvx chicago-transit-cli mcp
 ```
 
 Then ask:
@@ -51,10 +51,10 @@ anyone else.
 
 ## Install
 
-Python 3.10 or newer. `uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli` runs it without installing. To keep it:
+Python 3.10 or newer. `uvx chicago-transit-cli` runs it without installing. To keep it:
 
 ```bash
-uv tool install git+https://github.com/vayllon301/chicago-transit-cli
+uv tool install chicago-transit-cli   # or: pipx install chicago-transit-cli
 chicago-transit init                  # asks for home, work and when you start; offers the CTA timetable
 chicago-transit trip commute          # when to leave, and the next train if you miss it
 chicago-transit doctor                # shows which keys are set and checks the feeds
@@ -167,7 +167,7 @@ by default to save tokens; pass `verbose=true` to opt into the full payload.
 | Tool | What it answers |
 |---|---|
 | `commute_snapshot` | One-call briefing: next 'L' trains, optional Metra, line status, active disruptions, nearby Divvy and bus |
-| `saved_places` | Configured favorite place aliases (`home`, `work`, ...) |
+| `saved_places` | Saved places (`home`, `work`, ...) and trips (`commute`) |
 | `loop_status` | What is happening in the Loop right now? |
 | `when_to_leave` | When should I walk out the door for my next 'L' train, CTA bus, or Metra train? |
 | `plan_trip` | How do I get from A to B by 'L'/Metra, now, at a later time or to arrive by one, and are elevators/stations open? |
@@ -191,7 +191,7 @@ Claude Code:
 ```bash
 claude mcp add chicago-transit \
   --env CTA_TRAIN_API_KEY=your-train-key --env CTA_BUS_API_KEY=your-bus-key \
-  -- uvx --from git+https://github.com/vayllon301/chicago-transit-cli chicago-transit-cli mcp
+  -- uvx chicago-transit-cli mcp
 ```
 
 Claude Desktop or any client with a JSON config:
@@ -201,7 +201,7 @@ Claude Desktop or any client with a JSON config:
   "mcpServers": {
     "chicago-transit": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit-cli", "mcp"],
+      "args": ["chicago-transit-cli", "mcp"],
       "env": { "CTA_TRAIN_API_KEY": "your-train-key", "CTA_BUS_API_KEY": "your-bus-key" }
     }
   }
@@ -213,7 +213,7 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.chicago-transit]
 command = "uvx"
-args = ["--from", "git+https://github.com/vayllon301/chicago-transit-cli", "chicago-transit-cli", "mcp"]
+args = ["chicago-transit-cli", "mcp"]
 env = { CTA_TRAIN_API_KEY = "your-train-key", CTA_BUS_API_KEY = "your-bus-key" }
 ```
 

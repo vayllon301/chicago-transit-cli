@@ -40,6 +40,9 @@ here is public: no private notes, no keys, no personal data.
 - Station names are matched heuristically. Do not keep patching the scorer for one query: add an
   alias in `stations.ALIASES` or let the ambiguity error list candidates.
 - New MCP tools: read-only, annotated, errors as `ToolError` via `_run`, results as plain dicts.
+- Tool descriptions say what the tool returns by default (compact output, not `verbose`), when to
+  use it and which tool to use instead, what it errors on and which key it needs. Every parameter
+  has a description. Glama grades these (TDQS), and the weakest tool counts for 40% of that part.
 
 ## Checks
 
