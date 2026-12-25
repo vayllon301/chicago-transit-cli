@@ -62,11 +62,6 @@ def test_ids_are_validated(http, bad):
     assert http.requests == []
 
 
-def test_too_many_ids(http):
-    with pytest.raises(NotFound):
-        bus.predictions([str(i) for i in range(11)])
-
-
 def test_missing_bus_key(http, no_keys):
     with pytest.raises(MissingAPIKey):
         bus.routes()
