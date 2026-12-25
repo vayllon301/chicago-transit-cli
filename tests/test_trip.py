@@ -69,6 +69,30 @@ def test_gtfs_sync_extracts_rail_times_and_rail_graph_uses_them(http):
     assert sec == 145 and src == "gtfs"
 
 
+def test_gtfs_sync_finds_stop_time_columns_by_name(http):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("stops.txt", "stop_id,stop_name,stop_lat,stop_lon\n1850,Clark & Lake,41.8857,-87.6309\n")
+        zf.writestr("trips.txt", "route_id,service_id,trip_id\nRed,WK,t1\n22,WK,bus\n")
+        zf.writestr(
+            "stop_times.txt",
+            "stop_id,stop_headsign,arrival_time,departure_time,stop_sequence,trip_id\n"
+            '30290,"Loop, then south",08:00:00,08:00:00,1, t1 \n'
+            "\n"  # blank line
+            "30290,,08:01:00\n"  # cut short, before trip_id
+            "1850,,08:01:00,08:01:00,1,bus\n"
+            "30212,,08:02:15,08:02:15,2,t1,extra\n",
+        )
+    with zipfile.ZipFile(buf) as zf:
+        trips, stops = gtfs._read_rail_trips(zf, {n: n for n in zf.namelist()})
+    assert trips == {"t1": ("Red", "WK")}
+    assert [(s.seq, s.map_id, s.dep, s.headsign) for s in stops.pop("t1")] == [
+        (1, "41660", 28800, "Loop, then south"),
+        (2, "41090", 28935, ""),
+    ]
+    assert not stops
+
+
 # -- CTA 'L' routing --------------------------------------------------------------------------
 
 

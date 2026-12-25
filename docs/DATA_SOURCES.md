@@ -27,7 +27,8 @@ redirects on requests that carry a key, since the key would travel with them, an
 Synced and queried live 2026-12-16 (feed dated 2026-11-10).
 
 - 9,894 'L' trips and 269,354 'L' stop times out of a 195 MB `stop_times.txt`; chicago-transit streams
-  the file and keeps only those, about 17 MB of SQLite.
+  the file and keeps only those, about 17 MB of SQLite. On 2026-12-25 the zip was 100 MB and
+  `stop_times.txt` 368 MB (5.9 million rows).
 - Its calendar ran 2026-10-29 to 2026-12-31, with holidays in `calendar_dates.txt` (no weekday service on
   12-25). Past the last date chicago-transit goes back to estimates and asks for a new sync.
 - Times run past 24:00 for trips after midnight. Rail stop ids (3xxxx) match Train Tracker's.
