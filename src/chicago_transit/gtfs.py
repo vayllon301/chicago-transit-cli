@@ -13,7 +13,7 @@ import json
 import statistics
 import threading
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,15 +25,15 @@ SERVICE = "CTA GTFS"
 KEEP = ("stops.txt",)
 RAIL_TIMES_FILE = "rail_times.json"
 MAX_MEMBER_BYTES = 64 * 1024 * 1024  # stops.txt is about 1 MB; a bounded read stops a zip bomb
-MAX_STOP_TIMES_BYTES = 512 * 1024 * 1024  # CTA stop_times.txt was 195 MB on 2026-12-16; it is streamed
+MAX_STOP_TIMES_BYTES = 512 * 1024 * 1024  # CTA stop_times.txt was 368 MB on 2026-12-25; it is streamed
 
 
-def _csv_rows(zf: zipfile.ZipFile, member: str, max_bytes: int) -> Iterator[dict[str, str]]:
+def _csv_rows(zf: zipfile.ZipFile, member: str, max_bytes: int, reader: Callable[..., Any] = csv.DictReader) -> Iterator[Any]:
     """Stream a CSV member, refusing one whose declared size is over the cap (zipfile stops at that size)."""
     if zf.getinfo(member).file_size > max_bytes:
         raise UpstreamError(SERVICE, f"{Path(member).name} in the GTFS zip is too large")
     with zf.open(member) as raw:
-        yield from csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline=""))
+        yield from reader(io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline=""))
 
 
 def _read_rail_trips(
@@ -53,10 +53,16 @@ def _read_rail_trips(
 
     stop_to_map = {sid: st.map_id for sid, st in stations.index().by_stop_id.items()}
     per_trip: dict[str, list[timetable.RailStop]] = {}
-    for r in _csv_rows(zf, names["stop_times.txt"], MAX_STOP_TIMES_BYTES):
-        tid = (r.get("trip_id") or "").strip()
-        if tid not in trips:
+    # Millions of rows, nearly all of them bus: find the trip by position, then build a dict only for 'L' rows.
+    rows = _csv_rows(zf, names["stop_times.txt"], MAX_STOP_TIMES_BYTES, csv.reader)
+    header = next(rows, [])
+    if "trip_id" not in header:
+        return trips, {}
+    trip_col = header.index("trip_id")
+    for row in rows:
+        if len(row) <= trip_col or (tid := row[trip_col].strip()) not in trips:
             continue
+        r = dict(zip(header, row))
         sid = (r.get("stop_id") or "").strip()
         mid = stop_to_map.get(sid)
         if mid is None:
